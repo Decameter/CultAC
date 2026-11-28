@@ -30,6 +30,7 @@ final class JavaUnreportedRootTick {
         // The rider's Rot left the root's pre-travel pass to its move.
         player.checkManager.getSimulationProcessor().applyEntityMovesBeforeTravel();
         state.receivedMovementThisClientTick = true;
+        state.sentPositionCache.onTickVehicleMovement();
         state.vehicleMovementStartOnGround = root.onGround;
         state.vehicleMovementOnGroundPresent = false;
         state.vehicleMovementReportedOnGround = false;
@@ -49,7 +50,7 @@ final class JavaUnreportedRootTick {
         setbacks.holdSafePosition();
         try {
             player.checkManager.onVehiclePositionUpdate(
-                    new VehiclePositionUpdate(at, at, yaw, pitch, root.onGround, false));
+                    new VehiclePositionUpdate(at, at, yaw, pitch, root.onGround, false, false));
         } finally {
             setbacks.releaseSafePosition();
         }

@@ -8,6 +8,8 @@ import ac.cult.cultac.network.CultPacketHandler;
 import ac.cult.cultac.network.event.PacketReceiveEvent;
 import ac.cult.cultac.player.ClientClassification;
 import ac.cult.cultac.player.CultPlayer;
+import ac.cult.cultac.protocol.ConnectionPhase;
+import ac.cult.cultac.protocol.packet.Opaque;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundCustomPayload;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -39,9 +41,12 @@ public class PluginChannelManager extends CultProcessor implements CheckListener
 
     @Getter(AccessLevel.NONE)
     private final int[] channelTypeCounts = new int[ClientClassification.Type.values().length];
+    @Getter(AccessLevel.NONE)
+    private final int[] channelFamilyCounts = new int[ClientClassification.Type.values().length];
 
     private String brand = null;
     private volatile ClientClassification.Type channelType = ClientClassification.Type.UNSET;
+    private volatile List<ClientClassification.Type> channelTypes = List.of();
 
     @CultPacketHandler
     public void onCustomPayload(
@@ -51,6 +56,11 @@ public class PluginChannelManager extends CultProcessor implements CheckListener
         }
         String channel = packet.channel();
         handle(channel, event.getPacket().data(), event);
+    }
+
+    @CultPacketHandler("serverbound.configuration_acknowledged")
+    public void onConfigurationAcknowledged(PacketReceiveEvent<Opaque> event, CultPlayer player, Opaque packet) {
+        player.interpolationOptIn.configurationAcknowledged();
     }
 
     public void handle(String channelName, byte[] payload, PacketReceiveEvent event) {
@@ -74,12 +84,21 @@ public class PluginChannelManager extends CultProcessor implements CheckListener
             player.onPacketCancel();
             return;
         }
+        boolean play = event != null && event.getPhase() == ConnectionPhase.PLAY;
         if (isRegister(channelName)) {
-            for (String channel : channelList(payload)) handleChannelRegistered(channel);
+            for (String channel : channelList(payload)) {
+                if (play && player.interpolationOptIn.channelChanged(channel, true)) {
+                    player.compensatedEntities.useLinearInterpolationHandlers();
+                }
+                handleChannelRegistered(channel);
+            }
             return;
         }
         if (isUnregister(channelName)) {
-            for (String channel : channelList(payload)) handleChannelUnregistered(channel);
+            for (String channel : channelList(payload)) {
+                if (play) player.interpolationOptIn.channelChanged(channel, false);
+                handleChannelUnregistered(channel);
+            }
             return;
         }
         if (!isBrand(channelName) && !handlePayloadChannel(channelName)) {
@@ -89,7 +108,6 @@ public class PluginChannelManager extends CultProcessor implements CheckListener
         if (isBrand(channelName) && payload.length > 0) {
             if (this.brand != null) {
                 // TODO: Brand spoof check again
-                // player.checkManager.getListener(BrandSpoofA.class).flag("Sent multiple brands");
                 return;
             }
             updateBrand(readBrandPayload(payload));
@@ -112,6 +130,15 @@ public class PluginChannelManager extends CultProcessor implements CheckListener
     }
 
     private void updateChannelType(String channel, int delta) {
+        ClientClassification.Type family = ClientClassification.channelFamily(channel);
+        if (family != ClientClassification.Type.UNSET) {
+            channelFamilyCounts[family.ordinal()] += delta;
+            List<ClientClassification.Type> families = new ArrayList<>();
+            for (ClientClassification.Type candidate : ClientClassification.Type.values()) {
+                if (channelFamilyCounts[candidate.ordinal()] != 0) families.add(candidate);
+            }
+            channelTypes = List.copyOf(families);
+        }
         ClientClassification.Type type = ClientClassification.channelType(channel);
         if (type == ClientClassification.Type.UNSET) return;
         channelTypeCounts[type.ordinal()] += delta;

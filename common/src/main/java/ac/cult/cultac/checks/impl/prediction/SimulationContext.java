@@ -8,6 +8,7 @@ import ac.cult.cultac.bedrock.protocol.BedrockProtocolVersion;
 import ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaAiStepSprint;
 import ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaInsideBlockEffects;
 import ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaMovementPatch;
+import ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaPassState;
 import ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaPredictionCarry;
 import ac.cult.cultac.checks.impl.prediction.stage.world.WorldData;
 import ac.cult.cultac.network.protocol.ClientVersion;
@@ -29,6 +30,7 @@ import ac.cult.cultac.utils.math.TrigHandler;
 import ac.cult.cultac.utils.math.Vec3;
 import ac.cult.cultac.utils.nmsutil.BlockProperties;
 import ac.cult.cultac.utils.nmsutil.BoundingBoxSize;
+import ac.cult.cultac.utils.nmsutil.ClientFluidTagOrder;
 import ac.cult.cultac.utils.nmsutil.Friction;
 import ac.cult.cultac.utils.nmsutil.GetBoundingBox;
 import java.util.Arrays;
@@ -128,7 +130,19 @@ public class SimulationContext implements Cloneable, DebugText.Recordable {
     JavaMovementPatch movementPatch;
 
     @Setter
-    ac.cult.cultac.utils.nmsutil.ClientFluidTagOrder fluidTagOrder;
+    ClientFluidTagOrder fluidTagOrder;
+
+    /** Whether this candidate simulated the claimed mod loader's build that leaves a fluid current out. */
+    @Setter
+    boolean loaderWithoutCurrent;
+
+    /** Whether the claimed mod loader's other build flagged the movement this candidate explains. */
+    @Setter
+    boolean loaderBuildShown;
+
+    /** Whether this candidate's collisions read a border gather the client's border leaves open. */
+    @Setter
+    boolean openBorderGather;
 
     @Setter
     JavaPredictionCarry.PistonStart pistonStartState;
@@ -154,6 +168,13 @@ public class SimulationContext implements Cloneable, DebugText.Recordable {
     @Setter
     List<JavaInsideBlockEffects.RecordedMove> movesBeforeTravel = List.of();
 
+    /**
+     * Whether the last Entity#move earlier in this client tick left a hard horizontal collision, which LocalPlayer#aiStep
+     * reads in place of the last travel's; null when no such move ran.
+     */
+    @Setter
+    DesyncStatus hardCollisionBeforeTravel;
+
     /** The starts the last tick's LivingEntity#checkAutoSpinAttack leaves this tick. */
     @Setter
     SpinRebound spinRebound = SpinRebound.OPTIONAL;
@@ -173,6 +194,10 @@ public class SimulationContext implements Cloneable, DebugText.Recordable {
 
     @Setter
     KnownInput boatInputs = KnownInput.DEFAULT;
+
+    /** The keys of the last PLAYER_INPUT the client sent before this tick's movement. */
+    @Setter
+    KnownInput keys = KnownInput.DEFAULT;
 
     MainSupportingBlockData lastTickMainSupportingBlockData;
     Pose pose;
@@ -342,8 +367,7 @@ public class SimulationContext implements Cloneable, DebugText.Recordable {
     }
 
     /** A release candidate owns its lifted travel origin, carry and world; the packet endpoint stays fixed. */
-    public SimulationContext afterPreTravelMove(
-            ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaPassState moved) {
+    public SimulationContext afterPreTravelMove(JavaPassState moved) {
         SimulationContext copy = forTravelReplay(end);
         copy.passAfterTravel = passAfterTravel;
         copy.target = target;
@@ -421,8 +445,7 @@ public class SimulationContext implements Cloneable, DebugText.Recordable {
     public boolean stopsFallFlyingAfterTravel() {
         // LivingEntity#travel prioritizes fluids. In dry travelFallFlying,
         // stopFallFlying runs AFTER travelInAir, even if the move leaves the climbable.
-        return vehicle == null
-                && gliding
+        return gliding
                 && version.isNewerThanOrEquals(ClientVersion.V_1_21_5)
                 && worldData.getClimbingAtStart().determinePessimistically()
                 && !worldData.mayBeInLiquid();
@@ -563,9 +586,9 @@ public class SimulationContext implements Cloneable, DebugText.Recordable {
     public double getHorizontalInputRadius(CultPlayer player, PredVector candidate) {
         // A candidate that already holds its exact moveRelative input has no input left to allow.
         if (candidate != null && candidate.hasTravelInput()) return 0.0D;
-        if (getVehicle() != null) return getMaxSpeed(player);
         // LivingEntity#travelFallFlying moves without moveRelative, so a dry glide takes no input.
         if (usesFallFlyingMovement() && !worldData.isInLiquid()) return 0.0D;
+        if (getVehicle() != null) return getMaxSpeed(player);
         return getHorizontalInputAllowance(player, getSprintOutcome(player, candidate));
     }
 
@@ -979,12 +1002,16 @@ public class SimulationContext implements Cloneable, DebugText.Recordable {
         sb.append(", worldData=").append(worldData);
         sb.append(", movementPatch=").append(movementPatch);
         sb.append(", fluidTagOrder=").append(fluidTagOrder);
+        sb.append(", loaderWithoutCurrent=").append(loaderWithoutCurrent);
+        sb.append(", loaderBuildShown=").append(loaderBuildShown);
+        sb.append(", openBorderGather=").append(openBorderGather);
         sb.append(", pistonStartState=").append(pistonStartState);
         sb.append(", riptideLevel=").append(riptideLevel);
         sb.append(", riptideReleaseCertain=").append(riptideReleaseCertain);
         sb.append(", riptideLiftStuck=").append(riptideLiftStuck);
         sb.append(", preTravelMovement=").append(preTravelMovement);
         sb.append(", movesBeforeTravel=").appendAll(movesBeforeTravel);
+        sb.append(", hardCollisionBeforeTravel=").append(hardCollisionBeforeTravel);
         sb.append(", spinRebound=").append(spinRebound);
         sb.append(", bedrockMovement=").append(bedrockMovement);
         sb.append(", noPhysics=").append(noPhysics);
@@ -993,6 +1020,7 @@ public class SimulationContext implements Cloneable, DebugText.Recordable {
         sb.append(", lastStuckSpeed=").append(lastStuckSpeed);
         sb.append(", horseInputs=").append(horseInputs);
         sb.append(", boatInputs=").append(boatInputs);
+        sb.append(", keys=").append(keys);
         sb.append(", lastTickMainSupportingBlockData=").append(lastTickMainSupportingBlockData);
         sb.append(", pose=").append(pose);
         sb.append(", scale=").append(scale);
@@ -1053,14 +1081,14 @@ public class SimulationContext implements Cloneable, DebugText.Recordable {
             SimpleCollisionBox box,
             BedrockDepenetrationLimit depenetrationLimit,
             float buffer,
-            java.util.List<ac.cult.cultac.utils.math.Vec3> alternatives) {
+            List<Vec3> alternatives) {
         public HardCollidingEntityCollision(
                 SimpleCollisionBox box, BedrockDepenetrationLimit depenetrationLimit, float buffer) {
-            this(box, depenetrationLimit, buffer, java.util.List.of());
+            this(box, depenetrationLimit, buffer, List.of());
         }
 
         /** The same actor shown {@code offset} from this box, with no other offsets. */
-        public HardCollidingEntityCollision shifted(ac.cult.cultac.utils.math.Vec3 offset) {
+        public HardCollidingEntityCollision shifted(Vec3 offset) {
             return new HardCollidingEntityCollision(
                     box.copy().offset(offset.x, offset.y, offset.z), depenetrationLimit, buffer);
         }

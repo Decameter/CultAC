@@ -34,10 +34,6 @@ public record BedrockMovementContext(
         return worldState.lavaContact();
     }
 
-    public boolean inAir() {
-        return !worldState.waterContact() && !worldState.lavaContact();
-    }
-
     public Medium liquidMovementMedium() {
         return worldState.liquidMovementMedium();
     }
@@ -76,10 +72,6 @@ public record BedrockMovementContext(
 
     public boolean elytraGlideAvailable() {
         return modifierState.elytraGlideAvailable();
-    }
-
-    public boolean movementAbilityMayFly() {
-        return modifierState.movementAbilityMayFly();
     }
 
     public boolean movementAbilityFlying() {
@@ -121,6 +113,22 @@ public record BedrockMovementContext(
 
     public long itemUseSlowdownDurationTicks() {
         return modifierState.itemUseSlowdownDurationTicks();
+    }
+
+    /** The mobs this tick's riptide spin rebounds off. */
+    public int spinHits() {
+        return entityContactState.spinContact().hits();
+    }
+
+    public BedrockMovementContext withSpinHits(int hits) {
+        return new BedrockMovementContext(
+                effectState,
+                attributeState,
+                worldState,
+                equipmentState,
+                entityContactState.withSpinContact(entityContactState.spinContact().withHits(hits)),
+                modifierState,
+                playerDimensionsState);
     }
 
     public BedrockMovementContext withPlayerDimensions(PlayerDimensionsState dimensions) {

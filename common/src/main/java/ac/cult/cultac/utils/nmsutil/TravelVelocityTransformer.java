@@ -6,6 +6,7 @@ import ac.cult.cultac.checks.impl.prediction.PredVector;
 import ac.cult.cultac.checks.impl.prediction.PredictionResult;
 import ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaInsideBlockEffects;
 import ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaMovementEngine;
+import ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaRiddenTravel;
 import ac.cult.cultac.checks.impl.prediction.stage.VelocityTransformer;
 import ac.cult.cultac.checks.impl.prediction.stage.world.WorldStageBuilder;
 import ac.cult.cultac.network.protocol.ClientVersion;
@@ -34,7 +35,7 @@ public final class TravelVelocityTransformer {
             PredictionResult result,
             float blockSpeedFactor,
             boolean keepBranches) {
-        if (ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaRiddenTravel.clearsWithoutTravel(result.getSimulationContext()))
+        if (JavaRiddenTravel.clearsWithoutTravel(result.getSimulationContext()))
             return Collections.singletonList(Vec3.ZERO);
         // Entity#move ends every entity's move, boats included: after zeroing collided axes it scales deltaMovement
         // by getBlockSpeedFactor. Multiplying by an exact 1 keeps every component's bits.
@@ -152,7 +153,10 @@ public final class TravelVelocityTransformer {
         if (result.getSimulationContext().getVehicle() == null
                 && player.isFlying
                 && result.getInitialStartingVel() != null) {
-            double flightY = result.getInitialStartingVel().y * 0.6;
+            // A noPhysics travel adds no Y and its move never clips, so the moved Y is the Y the travel started with.
+            double travelledY =
+                    result.getSimulationContext().isNoPhysics() ? playerVelocity.y : result.getInitialStartingVel().y;
+            double flightY = travelledY * 0.6;
             frictions.replaceAll(velocity -> new Vec3(velocity.x, flightY, velocity.z));
         }
 

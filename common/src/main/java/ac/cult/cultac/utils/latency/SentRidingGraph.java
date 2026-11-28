@@ -2,17 +2,18 @@ package ac.cult.cultac.utils.latency;
 
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import java.util.Arrays;
 
 /**
  * The riding links as the server has sent them, ahead of the passenger graph the client holds once it answers them.
  * Each set_passengers is applied the way ClientPacketListener#handleSetEntityPassengersPacket applies it: the vehicle
  * ejects its passengers, and each listed passenger leaves any other vehicle to ride it (Entity#startRiding).
  */
-final class SentRidingGraph {
+public final class SentRidingGraph {
     private final Int2IntOpenHashMap vehicleOf = new Int2IntOpenHashMap();
     private final Int2ObjectOpenHashMap<int[]> passengersOf = new Int2ObjectOpenHashMap<>();
 
-    void setPassengers(int vehicle, int[] passengers) {
+    public void setPassengers(int vehicle, int[] passengers) {
         eject(vehicle);
         int[] kept = new int[passengers.length];
         int count = 0;
@@ -23,16 +24,16 @@ final class SentRidingGraph {
             vehicleOf.put(passenger, vehicle);
             kept[count++] = passenger;
         }
-        if (count > 0) passengersOf.put(vehicle, count == kept.length ? kept : java.util.Arrays.copyOf(kept, count));
+        if (count > 0) passengersOf.put(vehicle, count == kept.length ? kept : Arrays.copyOf(kept, count));
     }
 
     /** ClientLevel#removeEntity: Entity#setRemoved stops the entity riding and ejects its passengers. */
-    void remove(int entity) {
+    public void remove(int entity) {
         if (vehicleOf.containsKey(entity)) leave(entity, vehicleOf.get(entity));
         eject(entity);
     }
 
-    void clear() {
+    public void clear() {
         vehicleOf.clear();
         passengersOf.clear();
     }
@@ -43,12 +44,22 @@ final class SentRidingGraph {
     }
 
     /** Whether {@code entity} rides another entity. */
-    boolean rides(int entity) {
+    public boolean rides(int entity) {
         return vehicleOf.containsKey(entity);
     }
 
+    /** The vehicle {@code entity} rides; only meaningful while {@link #rides} holds. */
+    public int vehicleOf(int entity) {
+        return vehicleOf.get(entity);
+    }
+
+    /** The passengers {@code vehicle} carries in seat order, or null when it carries none. */
+    public int[] passengersOf(int vehicle) {
+        return passengersOf.get(vehicle);
+    }
+
     /** Entity#getRootVehicle: the bottom of {@code entity}'s riding chain, {@code entity} itself when it rides nothing. */
-    int rootOf(int entity) {
+    public int rootOf(int entity) {
         int current = entity;
         // A cycle cannot form, as every link is added through ridesIndirectly; the bound only guards corrupt input.
         for (int hops = 0; vehicleOf.containsKey(current) && hops <= vehicleOf.size(); hops++) {
@@ -83,6 +94,6 @@ final class SentRidingGraph {
         int count = 0;
         for (int id : old) if (id != passenger) next[count++] = id;
         if (count == 0) passengersOf.remove(vehicle);
-        else passengersOf.put(vehicle, java.util.Arrays.copyOf(next, count));
+        else passengersOf.put(vehicle, Arrays.copyOf(next, count));
     }
 }

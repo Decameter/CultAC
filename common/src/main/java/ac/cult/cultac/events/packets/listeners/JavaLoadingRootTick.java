@@ -44,6 +44,7 @@ final class JavaLoadingRootTick {
         if (!state.receivedMovementThisClientTick)
             player.checkManager.getSimulationProcessor().applyEntityMovesBeforeTravel();
         state.receivedMovementThisClientTick = true;
+        state.sentPositionCache.onTickVehicleMovement();
         state.vehicleMovementStartOnGround = root.onGround;
         state.vehicleMovementOnGroundPresent = true;
         root.interpolateBeforeLocalTravel(player);
@@ -67,7 +68,7 @@ final class JavaLoadingRootTick {
         setbacks.holdSafePosition();
         try {
             player.checkManager.onVehiclePositionUpdate(
-                    new VehiclePositionUpdate(from, to, yaw, pitch, end.onGround(), true));
+                    new VehiclePositionUpdate(from, to, yaw, pitch, end.onGround(), true, false));
         } finally {
             setbacks.releaseSafePosition();
         }

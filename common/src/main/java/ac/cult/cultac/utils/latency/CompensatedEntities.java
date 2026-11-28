@@ -2,6 +2,8 @@ package ac.cult.cultac.utils.latency;
 
 import ac.cult.blocksim.engine.SimItemStack;
 import ac.cult.blocksim.entity.EntityTypeIds;
+import ac.cult.blocksim.entity.EntityTypes;
+import ac.cult.cultac.bedrock.prediction.integration.BedrockPassengerPosition;
 import ac.cult.cultac.checks.impl.badpackets.BadPacketsM;
 import ac.cult.cultac.checks.impl.prediction.DesyncStatus;
 import ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaBlockEntityPath;
@@ -74,6 +76,8 @@ public class CompensatedEntities {
     // entityMap value at its id; every addOrder write unsets addOrderMapped.
     private boolean addOrderMapped;
     private int addOrderMappedAt;
+    // Keeps the reads of preloadTickLines live.
+    private int tickLineDigest;
     // The sum of passengers.size() over entityMap values.
     private int trackedPassengers;
     // Working space for committed passenger seat updates.
@@ -106,8 +110,10 @@ public class CompensatedEntities {
     public int loginsSent;
     private Vec3 rideTickSeat;
     private List<Vec3> rideTickSeats = List.of();
-    // The client holds every sent change to the local player's passengers once it answers this transaction.
-    private int selfPassengersSettleTransaction = Integer.MIN_VALUE;
+    // Until the client answers this transaction, it may hold no passenger on the local player.
+    private int selfPassengersMayEmptyUntil = Integer.MIN_VALUE;
+    // Until the client answers this transaction, it may hold a passenger on the local player.
+    private int selfPassengersMayFillUntil = Integer.MIN_VALUE;
     // The passengers the last set_passengers for the local player named.
     private List<Integer> sentSelfPassengers = List.of();
     // While a pass replays, the last ClientLevel#tickEntities place whose tick has run; Long.MIN_VALUE otherwise.
@@ -463,7 +469,7 @@ public class CompensatedEntities {
         if (!isUntrackedRider(rider)) return;
         SimpleCollisionBox seat;
         if (player.isBedrockMovement())
-            seat = ac.cult.cultac.bedrock.prediction.integration.BedrockPassengerPosition.box(
+            seat = BedrockPassengerPosition.box(
                     player, rider, new SimpleCollisionBox());
         else if (rider == playerEntity) seat = untrackedRiderSeat(rider, 0);
         else {
@@ -623,12 +629,6 @@ public class CompensatedEntities {
     @Nullable
     public SimpleCollisionBox untrackedRiderCollisionBox(PacketEntity rider) {
         return rootOf(rider) == null ? null : rider.getClientMovementCollisionBox();
-    }
-
-    /** The seat untracked {@code rider} takes while the root of its vehicle chain holds {@code rootBox}; null in a cycle. */
-    @Nullable
-    public SimpleCollisionBox untrackedRiderSeatOn(PacketEntity rider, SimpleCollisionBox rootBox) {
-        return untrackedRiderSeat(rider, 0, rootBox);
     }
 
     /**
@@ -791,21 +791,35 @@ public class CompensatedEntities {
         return false;
     }
 
-    /** Records a set_passengers for the local player, which the client applies on answering {@code transaction}. */
+    /**
+     * Records a set_passengers for the local player, which the client applies on answering {@code transaction}.
+     * ClientPacketListener#handleSetEntityPassengersPacket ejects and re-seats the passengers within one handler, so
+     * a list naming a passenger the client holds leaves the player a vehicle at every tick before and after it.
+     */
     public void sentSelfPassengers(List<Integer> passengers, int transaction) {
         sentSelfPassengers = List.copyOf(passengers);
-        markSelfPassengersChange(transaction);
+        if (passengers.isEmpty()) markSelfPassengersChange(transaction);
+        else selfPassengersMayFillUntil = Math.max(selfPassengersMayFillUntil, transaction);
     }
 
-    /** Records a sent change to the local player's passengers, which the client holds on answering {@code transaction}. */
+    /**
+     * Records a sent change that may leave the local player without passengers, which the client holds on answering
+     * {@code transaction}.
+     */
     public void markSelfPassengersChange(int transaction) {
-        selfPassengersSettleTransaction = Math.max(selfPassengersSettleTransaction, transaction);
+        selfPassengersMayEmptyUntil = Math.max(selfPassengersMayEmptyUntil, transaction);
     }
 
-    /** Entity#isVehicle for the local player, true only while no sent change to its passengers is unanswered. */
+    /** Entity#isVehicle for the local player, true only while no unanswered change may have left it without one. */
     public boolean selfCertainlyCarriesPassenger() {
         return !playerEntity.passengers.isEmpty()
-                && player.lastTransactionReceived.get() >= selfPassengersSettleTransaction;
+                && player.lastTransactionReceived.get() >= selfPassengersMayEmptyUntil;
+    }
+
+    /** Whether Entity#isVehicle may hold for the local player: it carries one, or an unanswered change may seat one. */
+    public boolean selfPossiblyCarriesPassenger() {
+        return !playerEntity.passengers.isEmpty()
+                || player.lastTransactionReceived.get() < selfPassengersMayFillUntil;
     }
 
     /**
@@ -886,10 +900,6 @@ public class CompensatedEntities {
 
     public Integer getSlowFallingAmplifier() {
         return getPotionLevelForPlayer(MovementEffect.SLOW_FALLING);
-    }
-
-    public Integer getDolphinsGraceAmplifier() {
-        return getPotionLevelForPlayer(MovementEffect.DOLPHINS_GRACE);
     }
 
     public Integer getPotionLevelForPlayer(MovementEffect type) {
@@ -1245,7 +1255,7 @@ public class CompensatedEntities {
         PacketEntity vehicle = entity.getRiding();
         for (SimpleCollisionBox parent : ridingPositionCandidates(vehicle)) {
             Vec3 seat = BoundingBoxSize.getRidingOffsetFromVehicle(vehicle, entity, player, parent);
-            boxes.add(ac.cult.cultac.utils.nmsutil.GetBoundingBox.getPacketEntityBoundingBox(
+            boxes.add(GetBoundingBox.getPacketEntityBoundingBox(
                     player, seat.x, seat.y, seat.z, entity));
         }
         return boxes;
@@ -1278,6 +1288,15 @@ public class CompensatedEntities {
      */
     public Vec3 passengerReportPosition() {
         return rideTickSeat != null ? rideTickSeat : new Vec3(player.x, player.y, player.z);
+    }
+
+    /**
+     * Where Minecraft#pick sees the local player at the start of a client tick, before ClientLevel#tickEntities: on
+     * the seats the last Entity#rideTick ended on, or, when the last client tick ended off a vehicle, at its position.
+     */
+    public List<Vec3> pickPositions() {
+        if (rideTickSeat == null) return List.of(new Vec3(player.x, player.y, player.z));
+        return player.isBedrockMovement() ? List.of(rideTickSeat) : rideTickSeats;
     }
 
     /** Whether the local player was a passenger at the end of the last client tick. */
@@ -1510,12 +1529,14 @@ public class CompensatedEntities {
                 ClientSaddle.update(player, entity);
             } else if (slot == EquipmentSlot.BODY && entity instanceof PacketEntityHappyGhast happyGhast) {
                 happyGhast.bodyItem = slots.get(index).item();
+            } else if (slot == EquipmentSlot.FEET && entity.isLivingEntity()) {
+                entity.feetItem = slots.get(index).item();
             }
         }
         vehicles.markSaddleControlSwitch(entity, controlled);
     }
 
-    private void updateSelfEquipment(int entityID, EquipmentSlot slot, ac.cult.blocksim.engine.SimItemStack stack) {
+    private void updateSelfEquipment(int entityID, EquipmentSlot slot, SimItemStack stack) {
         if (entityID != player.entityID) {
             return;
         }
@@ -1619,7 +1640,7 @@ public class CompensatedEntities {
                 interaction.refreshDimensions(player);
         }
         var modelType = EntityTypeUtil.modelType(entity.type);
-        if (modelType != null && modelType.has(ac.cult.blocksim.entity.EntityTypes.ARROW)) {
+        if (modelType != null && modelType.has(EntityTypes.ARROW)) {
             if (WatchableIndexUtil.value(watchableObjects, 10) instanceof Boolean value)
                 entity.actionArrowInGround = value;
         }
@@ -1847,8 +1868,8 @@ public class CompensatedEntities {
         if (!player.isBedrockMovement() && isUntrackedRider(entity)) return clientTickMembership.isTicking(entity);
         Vec3 position = entity.clientPhysicalPosition;
         return position != null
-                && player.compensatedWorld.isClientEntityTickingChunk(
-                        CultMath.floor(position.x) >> 4, CultMath.floor(position.z) >> 4);
+                && entity.isInClientTickingChunk(
+                        player.compensatedWorld, CultMath.floor(position.x) >> 4, CultMath.floor(position.z) >> 4);
     }
 
     public void tickClientEntities(Consumer<PacketEntity> tick) {
@@ -2043,8 +2064,17 @@ public class CompensatedEntities {
         return moves;
     }
 
+    /** Gives every tracked living entity LinearInterpolationHandler. */
+    public void useLinearInterpolationHandlers() {
+        PacketEntity self = getSelf();
+        for (PacketEntity entity : entityMap.values()) {
+            if (entity != self) entity.useLinearInterpolationHandler(player);
+        }
+    }
+
     /** Runs legacy client entity state ticks in entity-map order; Java remote riders retain lazy position storage. */
     public void forEachTrackedEntity(Consumer<PacketEntity> tick) {
+        preloadTickLines();
         PacketEntity selfRoot = selfRidingRoot();
         PacketEntity serverRoot = serverVehicleRoot();
         for (PacketEntity entity : entityMap.values()) {
@@ -2056,6 +2086,13 @@ public class CompensatedEntities {
             if (!player.isBedrockMovement() && isUntrackedRider(entity, selfRoot, serverRoot)) tickLazyRider(entity, tick);
             else tick.accept(entity);
         }
+    }
+
+    /** Reads the first tick lines of each add-order entry in one pass of independent loads, changing nothing. */
+    private void preloadTickLines() {
+        int digest = 0;
+        for (int i = 0, size = addOrder.size(); i < size; i++) digest += addOrder.get(i).touchTickLines();
+        tickLineDigest = digest;
     }
 
     /**
@@ -2126,19 +2163,28 @@ public class CompensatedEntities {
             rider.putLazyRiderTickPosition(true, i, riderTickBox);
         }
         rider.beginLazyRiderTick(beforeCount);
-        boolean needsPhysical = rider instanceof PacketEntityStrider
-                || rider instanceof PacketEntityHook
-                || rider instanceof PacketEntityFirework
-                || rider instanceof PacketEntityHurtingProjectile
-                || rider.clientFrostReadsPosition(player);
+        boolean needsPhysical = lazyRiderNeedsPhysical(rider);
         if (needsPhysical) {
             rider.setLazyRiderPhysicalPosition(rider.lazyRiderCommittedBox(riderTickBox, true));
             rider.clientPhysicalPositionExact = beforeCount == 1;
         }
         rider.deltaMovement = Vec3.ZERO;
         tick.accept(rider);
+        seatLazyRider(rider, needsPhysical);
+    }
+
+    private boolean lazyRiderNeedsPhysical(PacketEntity rider) {
+        return rider instanceof PacketEntityStrider
+                || rider instanceof PacketEntityHook
+                || rider instanceof PacketEntityFirework
+                || rider instanceof PacketEntityHurtingProjectile
+                || rider.clientFrostReadsPosition(player);
+    }
+
+    /** Entity#positionRider at the end of {@code rider}'s Entity#rideTick; leaves its first seat in riderTickBox. */
+    private boolean seatLazyRider(PacketEntity rider, boolean needsPhysical) {
         PacketEntity vehicle = rider.getRiding();
-        if (vehicle == null) return;
+        if (vehicle == null) return false;
         // Every parent has already been seated. Preserve its existing candidates without multiplying paths.
         int count = vehicle.possibleMovementCollisionBoxCandidateCount();
         for (int i = 0; i < count; i++) {
@@ -2167,6 +2213,29 @@ public class CompensatedEntities {
             rider.clientPhysicalPositionExact = count == 1;
         }
         onLazyRiderMoved(rider, riderTickBox);
+        return true;
+    }
+
+    /**
+     * Entity#positionRider for the riders of the on-foot local player after a client tick that sent no movement.
+     * ClientLevel#tickPassenger seats them once Player#tick has ended with Player#updatePlayerPose, and that tick's
+     * pose is known only when its prediction commits, after their own ticks ran here.
+     */
+    public void reseatRidersOfSelf() {
+        if (player.isBedrockMovement() || playerEntity.getRiding() != null) return;
+        for (int i = 0; i < playerEntity.passengers.size(); i++) reseatLazyTree(playerEntity.passengers.get(i));
+    }
+
+    private void reseatLazyTree(PacketEntity rider) {
+        // A rider outside the ticking entities ran no rideTick and keeps its place, and so does all it carries.
+        if (!rider.lazyRiderTickedThisTick() || !isUntrackedRider(rider)) return;
+        if (seatLazyRider(rider, lazyRiderNeedsPhysical(rider))) {
+            rider.recordRiderInterpolationPass(riderTickBox, null, null);
+        }
+        for (int i = 0; i < rider.passengers.size(); i++) {
+            PacketEntity passenger = rider.passengers.get(i);
+            if (passenger.getRiding() == rider) reseatLazyTree(passenger);
+        }
     }
 
     /**

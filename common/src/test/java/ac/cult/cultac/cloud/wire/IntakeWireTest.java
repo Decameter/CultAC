@@ -22,8 +22,8 @@ import ac.cult.cultac.cloud.intake.v3.IntakeMessage;
 import ac.cult.cultac.cloud.intake.v3.Join;
 import ac.cult.cultac.cloud.intake.v3.Meta;
 import ac.cult.cultac.cloud.intake.v3.Outcome;
-import ac.cult.cultac.cloud.intake.v3.PerfPart;
 import ac.cult.cultac.cloud.intake.v3.PortalRole;
+import ac.cult.cultac.cloud.intake.v3.Profile;
 import ac.cult.cultac.cloud.intake.v3.Record;
 import ac.cult.cultac.cloud.intake.v3.Refused;
 import ac.cult.cultac.cloud.intake.v3.Replies;
@@ -36,6 +36,8 @@ import ac.cult.cultac.cloud.intake.v3.TeamSweep;
 import ac.cult.cultac.cloud.intake.v3.Unstreamed;
 import ac.cult.cultac.cloud.intake.v3.Verdict;
 import ac.cult.cultac.cloud.intake.v3.World;
+import ac.cult.cultac.player.ClientClassification;
+import ac.cult.cultac.player.ClientProfile;
 import com.github.luben.zstd.ZstdDecompressCtx;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
@@ -553,6 +555,29 @@ class IntakeWireTest {
     }
 
     @Test
+    void aClientProfileMatchesTheGoldenBytes() throws InvalidProtocolBufferException {
+        byte[] golden = hex("0a 53 42 51 0a 10 " + TEAM_PLAYER_HEX + " 18 87 06 22 04 32 36 2e 33"
+                + " 2a 07 76 61 6e 69 6c 6c 61 32 07 76 61 6e 69 6c 6c 61 3a 07 76 61 6e 69 6c 6c 61"
+                + " 42 05 75 6e 73 65 74 49 00 00 00 00 00 00 59 40 51 00 00 00 00 00 00 59 40 58 00");
+        ClientClassification types = new ClientClassification(
+                ClientClassification.Type.VANILLA, ClientClassification.Type.VANILLA, ClientClassification.Type.UNSET);
+
+        byte[] written = IntakeWire.profile(
+                TEAM_PLAYER, new ClientProfile(false, 775, "26.3", "vanilla", types, 100, 100, false));
+
+        assertArrayEquals(golden, written);
+        Profile unknown = Intake.parseFrom(IntakeWire.profile(
+                        TEAM_PLAYER,
+                        new ClientProfile(true, 924, "26.3", "Geyser", types, Double.NaN, Double.NaN, null)))
+                .getMessages(0)
+                .getProfile();
+        assertEquals(Edition.EDITION_BEDROCK, unknown.getEdition());
+        assertFalse(unknown.hasHorizontalSensitivity());
+        assertFalse(unknown.hasVerticalSensitivity());
+        assertFalse(unknown.hasFastMath());
+    }
+
+    @Test
     void teamSweepLeavesOutAPlayerOfTheWrongLength() {
         byte[] sweep = Replies.newBuilder()
                 .addReplies(Reply.newBuilder()
@@ -593,7 +618,10 @@ class IntakeWireTest {
                 .build();
         ByteArrayOutputStream message = new ByteArrayOutputStream();
         message.writeBytes(replies.toByteArray());
-        // A reply of a kind this client does not know: Reply field 11, a string.
+        // Replies of kinds this client does not know: the reserved Reply fields 7 and 8, which older services still
+        // send, and field 11, a string.
+        message.writeBytes(new byte[] {0x0A, 0x04, 0x3A, 0x02, 0x08, 0x01});
+        message.writeBytes(new byte[] {0x0A, 0x04, 0x42, 0x02, 0x08, 0x05});
         message.writeBytes(new byte[] {0x0A, 0x03, 0x5A, 0x01, 0x78});
 
         List<IntakeWire.Reply> read = IntakeWire.replies(message.toByteArray());
@@ -1129,10 +1157,6 @@ class IntakeWireTest {
                 .addMessages(IntakeMessage.newBuilder().setDiag(DiagPart.getDefaultInstance()))
                 .build()
                 .toByteArray()));
-        assertFalse(IntakeWire.endsMessage(Intake.newBuilder()
-                .addMessages(IntakeMessage.newBuilder().setPerf(PerfPart.getDefaultInstance()))
-                .build()
-                .toByteArray()));
         assertFalse(IntakeWire.endsMessage(new byte[0]));
         assertFalse(IntakeWire.endsMessage(new byte[] {0x0A, (byte) 0x80}));
     }
@@ -1149,5 +1173,74 @@ class IntakeWireTest {
         assertEquals(1, frame.getRecords(1).getTickDelta());
         assertEquals(1, frame.getRecords(1).getPingKindValue());
         assertEquals(-1, frame.getRecords(2).getTickDelta());
+    }
+
+    @Test
+    void aFrameIsTheBytesCodedOutputStreamWritesForIt() throws IOException {
+        int[] kinds = {
+            IntakeWire.SERVERBOUND,
+            IntakeWire.CLIENTBOUND,
+            IntakeWire.SECTION,
+            IntakeWire.PING_MARKER,
+            IntakeWire.PONG_MARKER
+        };
+        long[] advances = {0, 1, 127, 128, 16_384, Integer.MAX_VALUE + 1L, Long.MAX_VALUE, -1};
+        int[] values = {0, 1, -1, 63, 64, 127, 128, 300, Integer.MAX_VALUE, Integer.MIN_VALUE};
+        Random random = new Random(11);
+        for (long seq : new long[] {0, 1, 300, Long.MAX_VALUE, -1}) {
+            for (long serverTick : new long[] {-1, 0, 123_456_789_012L}) {
+                IntakeWire.FrameBuilder builder = new IntakeWire.FrameBuilder();
+                ByteArrayOutputStream records = new ByteArrayOutputStream();
+                CodedOutputStream frame = CodedOutputStream.newInstance(records);
+                frame.writeTag(1, 2);
+                frame.writeUInt32NoTag(16);
+                frame.writeFixed64NoTag(Long.reverseBytes(PLAYER.getMostSignificantBits()));
+                frame.writeFixed64NoTag(Long.reverseBytes(PLAYER.getLeastSignificantBits()));
+                if (seq != 0) frame.writeUInt64(2, seq);
+                for (int i = 0; i < 300; i++) {
+                    int kind = kinds[random.nextInt(kinds.length)];
+                    long sinceLast = advances[random.nextInt(advances.length)];
+                    int tickDelta = values[random.nextInt(values.length)];
+                    int pingKind = values[random.nextInt(values.length)];
+                    int skipped = values[random.nextInt(values.length)];
+                    int length = kind == IntakeWire.PING_MARKER ? 0 : random.nextInt(300);
+                    int offset = random.nextInt(4);
+                    byte[] payload = new byte[offset + length + random.nextInt(4)];
+                    random.nextBytes(payload);
+                    builder.add(kind, sinceLast, payload, offset, length, tickDelta, pingKind, skipped);
+
+                    ByteArrayOutputStream body = new ByteArrayOutputStream();
+                    CodedOutputStream record = CodedOutputStream.newInstance(body);
+                    if (kind == IntakeWire.PING_MARKER) {
+                        record.writeEnum(IntakeWire.PING_MARKER, pingKind);
+                    } else {
+                        record.writeTag(kind, 2);
+                        record.writeUInt32NoTag(length);
+                        record.writeRawBytes(payload, offset, length);
+                    }
+                    if (sinceLast != 0) record.writeUInt64(15, sinceLast);
+                    if (tickDelta != 0) record.writeSInt32(13, tickDelta);
+                    if (pingKind != 0 && kind != IntakeWire.PING_MARKER) record.writeEnum(17, pingKind);
+                    if (skipped != 0) record.writeUInt32(18, skipped);
+                    record.flush();
+                    frame.writeByteArray(3, body.toByteArray());
+                }
+                if (serverTick >= 0) {
+                    builder.serverTick(serverTick);
+                    frame.writeUInt64(4, serverTick);
+                }
+                frame.flush();
+                ByteArrayOutputStream message = new ByteArrayOutputStream();
+                CodedOutputStream nested = CodedOutputStream.newInstance(message);
+                nested.writeByteArray(3, records.toByteArray());
+                nested.flush();
+                ByteArrayOutputStream intake = new ByteArrayOutputStream();
+                CodedOutputStream outer = CodedOutputStream.newInstance(intake);
+                outer.writeByteArray(1, message.toByteArray());
+                outer.flush();
+
+                assertArrayEquals(intake.toByteArray(), builder.build(PLAYER, seq));
+            }
+        }
     }
 }

@@ -2,8 +2,8 @@ package ac.cult.cultac.events.packets.listeners;
 
 import ac.cult.blocksim.data.DataTables;
 import ac.cult.blocksim.engine.SimItemStack;
-import ac.cult.cultac.CultAPI;
 import ac.cult.cultac.bedrock.prediction.integration.BedrockVehicleControl;
+import ac.cult.cultac.checks.impl.badpackets.BadPacketsJ;
 import ac.cult.cultac.checks.impl.badpackets.BadPacketsVehicle;
 import ac.cult.cultac.checks.impl.crash.CrashC;
 import ac.cult.cultac.checks.impl.movement.GhostBlockMitigator;
@@ -19,6 +19,7 @@ import ac.cult.cultac.events.packets.blockplace.PlaceHandler;
 import ac.cult.cultac.manager.player.CheckManager;
 import ac.cult.cultac.manager.player.SetbackTeleportUtil;
 import ac.cult.cultac.network.CultPacketHandler;
+import ac.cult.cultac.network.ForwardHold;
 import ac.cult.cultac.network.OpaqueReceiveListener;
 import ac.cult.cultac.network.PacketHandlerScanner;
 import ac.cult.cultac.network.PacketReceiveHandler;
@@ -43,6 +44,7 @@ import ac.cult.cultac.protocol.packet.serverbound.ServerboundMovePlayer;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundMoveVehicle;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundPlayerAction;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundPlayerCommand;
+import ac.cult.cultac.protocol.packet.serverbound.ServerboundPlayerInput;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundSwing;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundUseItem;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundUseItemOn;
@@ -149,8 +151,8 @@ public class CheckManagerListener implements OpaqueReceiveListener {
     }
 
     // In observe-only the codec forwards a cancelled packet unchanged, so the server applies it.
-    private static boolean reachesServer(PacketReceiveEvent<?> event) {
-        return !event.isCancelled() || CultAPI.INSTANCE.getConfigManager().isObserveOnly();
+    private static boolean reachesServer(PacketReceiveEvent<?> event, CultPlayer player) {
+        return !event.isCancelled() || player.isObserveOnly();
     }
 
     // The server drops this sequenced action without acknowledging it; withheld, it is answered like any other.
@@ -179,7 +181,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
     @CultPacketHandler
     public void onContainerClick(PacketReceiveEvent<InventoryClick> event, CultPlayer player, InventoryClick packet) {
         receiveGeneric(event, player);
-        if (reachesServer(event)) player.getInventory().onClickForwarded(packet);
+        if (reachesServer(event, player)) player.getInventory().onClickForwarded(packet);
         else player.getInventory().resyncCancelledClick(packet);
     }
 
@@ -200,13 +202,19 @@ public class CheckManagerListener implements OpaqueReceiveListener {
         if (!player.isBedrockMovement() && sentByLocalPlayerTick(packet.action())) {
             player.packetStateData.localPlayerTickInputOrCommandThisClientTick = true;
         }
-        // PacketEntityAction runs immediately before this listener. Its rejected glide starts used to terminate at the
-        // pre-Via boundary, so they must not enter the ordinary check route.
+        // PacketEntityAction runs immediately before this listener. A glide start it rejected stays out of the ordinary
+        // check route.
         if (event.isCancelled() && packet.action() == PlayerCommandAction.START_FLYING_WITH_ELYTRA) {
             breakPassengerRotationPair(event, player);
             return;
         }
         receiveGeneric(event, player);
+    }
+
+    // LocalPlayer#sendChanges sends player_input; LocalPlayer#tick sends its player_commands from aiStep on.
+    private static boolean sentAfterAiStepStart(Object packet) {
+        return packet instanceof ServerboundPlayerInput
+                || packet instanceof ServerboundPlayerCommand command && sentByLocalPlayerTick(command.action());
     }
 
     // InBedChatScreen sends STOP_SLEEPING and Minecraft#handleKeybinds OPEN_INVENTORY; LocalPlayer#tick sends the rest.
@@ -220,7 +228,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
         // ClientPacketListener#notifyPlayerLoaded sends this as it sets clientLoaded, before this tick's player tick.
         player.packetStateData.playerLoadedIntoLevel = true;
         receiveGeneric(event, player);
-        if (reachesServer(event)) player.blockActionReconciler.loadReachedServer();
+        if (reachesServer(event, player)) player.blockActionReconciler.loadReachedServer();
     }
 
     @CultPacketHandler
@@ -285,7 +293,16 @@ public class CheckManagerListener implements OpaqueReceiveListener {
         boolean laterMovementThisClientTick = false;
         // A teleport acknowledgement is not LocalPlayer#tick movement.
         if (!teleport.isTeleport()) {
-            laterMovementThisClientTick = state.receivedMovementThisClientTick
+            // The first movement after a horse mount reports the look AbstractHorse#addPassenger turned the player to.
+            if (packet.hasRotation() && player.horseMountLook.reports(packet.yaw(), packet.pitch()))
+                player.snapLook(packet.yaw(), packet.pitch());
+            player.horseMountLook.clear();
+            // LocalPlayer#sendPosition follows the client tick's use-ons with the yaw they were made with. A rider's
+            // Rot follows Entity#positionRider, which may have turned it since.
+            if (packet.hasRotation() && !passengerRotation) player.lookPlaceRecheck.yawKnown(packet.yaw());
+            player.lookPlaceRecheck.tickEnded();
+            player.blockActionReconciler.clientTickEnded();
+            laterMovementThisClientTick = state.sentPositionCache.tickSentMovement()
                     && player.user.getCultConnection().runtime().supports(ServerboundPackets.CLIENT_TICK_END);
             // Before the pre-prediction checks: a setback they raise rejects this movement.
             setbacks.movementReceived();
@@ -298,6 +315,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
             state.playerLoadedIntoLevel = true;
             // Its tickDeath has run: a removal drops this move before prediction (SetbackBlocker).
             startLocalPlayerTick(player);
+            onAiStepStarted(player);
             if (packet.hasPosition()) state.lastSentTickPosition = position;
             if (!passengerRotation) state.lastSendPositionOnGround = packet.onGround();
             if (!laterMovementThisClientTick) state.sentPositionCache.onTickMovement(packet.hasPosition(), position);
@@ -310,6 +328,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
                 }
             }
             player.sprintState.onClientTickEnd();
+            player.sprintState.onTickMovement();
             // LocalPlayer#sendPosition sends this tick's START/STOP_SPRINTING before its movement.
             onAiStepObserved(player);
         }
@@ -485,6 +504,14 @@ public class CheckManagerListener implements OpaqueReceiveListener {
         }
     }
 
+    // LocalPlayer#aiStep starts with handlePortalTransitionEffect, before every player_input, player_command and
+    // movement LocalPlayer#tick sends, so the first of them or else the tick end applies its screen close.
+    private static void onAiStepStarted(CultPlayer player) {
+        if (player.localPlayerTicks() && player.localPortalProcess.takeScreenCloseOfNextAiStep()) {
+            player.openWindow.onPortalClosedScreen();
+        }
+    }
+
     // LocalPlayer#aiStep ran: the sprint state settles, and a respawned LocalPlayer's KeyboardInput#tick read the held
     // shift its kept lastSentInput holds.
     private static void onAiStepObserved(CultPlayer player) {
@@ -494,6 +521,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
             player.packetStateData.respawnShiftPending = false;
             player.isSneaking = true;
         }
+        player.boatData.onAiStep(player.packetStateData.knownInput);
         // Noncontrolling passengers skip sendIsSprintingIfNeeded, but still run aiStep: a vehicle that
         // cannot sprint clears the local flag and, if it was set, the modifier. Keep the announcement separate.
         PacketEntity vehicle = player.compensatedEntities.getSelf().getRiding();
@@ -702,6 +730,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
                         || firstTickMove && state.hasPassengerRotationThisClientTick())
                     player.checkManager.getSimulationProcessor().applyEntityMovesBeforeTravel();
                 state.receivedMovementThisClientTick = true;
+                state.sentPositionCache.onTickVehicleMovement();
             }
         }
 
@@ -758,8 +787,8 @@ public class CheckManagerListener implements OpaqueReceiveListener {
                 // ground state from the movement collision.
                 boolean reportedOnGround =
                         clientReportsOnGround ? packet.onGround() : state.vehicleMovementStartOnGround;
-                VehiclePositionUpdate update =
-                        new VehiclePositionUpdate(from, newPos, yaw, pitch, reportedOnGround, clientReportsOnGround);
+                VehiclePositionUpdate update = new VehiclePositionUpdate(
+                        from, newPos, yaw, pitch, reportedOnGround, clientReportsOnGround, true);
                 setbacks.holdSafePosition();
                 try {
                     player.checkManager.onVehiclePositionUpdate(update);
@@ -835,6 +864,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
         state.markVehicleMove(false);
         state.clientTickVehicleMoveThisClientTick = true;
         state.receivedMovementThisClientTick = true;
+        state.sentPositionCache.onTickVehicleMovement();
         if (!reportsUnmovedRoot(player, root, reported)) {
             player.checkManager.getCheck(VehicleTimer.class).onMoveVehicle(event, player, packet);
             event.setCancelled(true);
@@ -893,6 +923,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
                 clientRoot.interpolateBeforeLocalTravel(player);
             state.clientTickVehicleMoveThisClientTick = true;
             state.receivedMovementThisClientTick = true;
+            state.sentPositionCache.onTickVehicleMovement();
         }
     }
 
@@ -902,6 +933,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
             Vec3 position,
             ServerboundMoveVehicle vehiclePacket,
             TeleportAcceptData teleportData) {
+        player.checkManager.getListener(VehiclePredictionRunner.class).dropZeroVerticalCarry();
         VehicleTeleportData vehicleTeleportData = teleportData.getVehicleTeleportData();
         if (vehicleTeleportData != null && vehicleTeleportData.getEntityId() == packetRoot.getEntityId()) {
             if (vehicleTeleportData.getApplication() != VehicleTeleportData.Application.ENTITY_TELEPORT) {
@@ -1061,11 +1093,11 @@ public class CheckManagerListener implements OpaqueReceiveListener {
             if (predictedDig) {
                 // BlockStatePredictionHandler keeps the predicted break until a block-changed ack reaches its sequence.
                 // abortServerDestroy can forward a rejected STOP as an ABORT, so reaching the server is read after it.
-                if (!reachesServer(event)) reconciler.abortServerDestroy(event, packet);
-                if (reachesServer(event)) reconciler.forwarded(packet.sequence());
+                if (!reachesServer(event, player)) reconciler.abortServerDestroy(event, packet);
+                if (reachesServer(event, player)) reconciler.forwarded(packet.sequence());
                 else reconciler.rejectDig(packet);
             }
-            if (reachesServer(event)) reconciler.digReachedServer(event.getPacket());
+            if (reachesServer(event, player)) reconciler.digReachedServer(event.getPacket());
         } finally {
             endPacket(player);
         }
@@ -1119,18 +1151,17 @@ public class CheckManagerListener implements OpaqueReceiveListener {
             if (!ghostBlockMitigator.isDesyncPos(placedAgainst)
                     && (blockPlace.isBlock()
                             || placedWith.getItem() == ItemTypes.FIRE_CHARGE
-                            || placedWith.getItem() == ItemTypes.END_CRYSTAL)
-                    && !player.compensatedEntities.getSelf().inVehicle()) {
+                            || placedWith.getItem() == ItemTypes.END_CRYSTAL)) {
                 player.checkManager.onBlockPlace(blockPlace);
                 player.checkManager.queuePostFlyingBlockPlace(blockPlace);
             }
             // The player tried placing blocks in air/water or failed other checks
             // Or the player tried playing blocks while pending a teleport
             ClientBlockActions.Prediction applied = null;
-            if (!CultAPI.INSTANCE.getConfigManager().isObserveOnly()
+            if (!player.isObserveOnly()
                     && (blockPlace.isCancelled()
                             || event.isCancelled()
-                            || player.getSetbackTeleportUtil().isPendingSetback())) {
+                            || player.getSetbackTeleportUtil().withholdsClientActions())) {
                 // Invalid block place due to placing on a ghost block
                 blockPlace.resync();
 
@@ -1141,18 +1172,21 @@ public class CheckManagerListener implements OpaqueReceiveListener {
 
                 player.blockActionReconciler.rejectPlace(packet);
             } else { // Legit place
-                ghostBlockMitigator.handlePseudoPlace(new GhostBlock(placedAgainst, placedWith, blockPlace.isBlock()));
+                ghostBlockMitigator.handlePseudoPlace(new GhostBlock(placedAgainst, placedWith));
                 player.compensatedWorld.markForBlockPrediction(placedAgainst);
                 BlockPos normal = blockPlace.getNormalBlockFace();
                 BlockPos relative = placedAgainst.offset(normal.getX(), normal.getY(), normal.getZ());
-                ghostBlockMitigator.handlePseudoPlace(new GhostBlock(relative, placedWith, blockPlace.isBlock()));
+                ghostBlockMitigator.handlePseudoPlace(new GhostBlock(relative, placedWith));
                 player.compensatedWorld.markForBlockPrediction(relative);
                 applied = PlaceHandler.handleQueuedUseItemOn(player, packet);
             }
 
             player.checkManager.dispatchReceiveHandlers(event);
-            if (reachesServer(event)) player.blockActionReconciler.forwarded(packet.sequence());
-            else if (applied != null) player.blockActionReconciler.rejectPlace(packet, applied);
+            if (reachesServer(event, player)) player.blockActionReconciler.forwarded(packet.sequence());
+            else if (applied != null) {
+                player.blockActionReconciler.rejectPlace(packet, applied);
+                player.lookPlaceRecheck.withheld(packet);
+            }
         } finally {
             endPacket(player);
         }
@@ -1161,16 +1195,30 @@ public class CheckManagerListener implements OpaqueReceiveListener {
     @CultPacketHandler
     public void onUseItem(PacketReceiveEvent<ServerboundUseItem> event, CultPlayer player, ServerboundUseItem packet) {
         if (event.getPhase() != ConnectionPhase.PLAY) return;
+        // MultiPlayerGameMode#useItem sends the rotation the use-ons of this click were made with.
+        player.lookPlaceRecheck.yawKnown(packet.yaw());
         player.compensatedWorld.advanceClientPredictionSequence(packet.sequence());
         breakPassengerRotationPair(event, player);
         try {
             player.checkManager.dispatchPrePredictionReceive(event);
             withholdDroppedAction(event, player);
+            boolean restart = player.usesModernJavaItemUse()
+                    && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_11)
+                    && player.clientItemUse.restartsBeforeCompletion();
+            SimItemStack restartStack = restart ? player.getInventory().getHandItem(packet.hand()) : null;
             var applied = PlaceHandler.handleQueuedUseItem(player, packet);
             player.lastBlockPlaceUseItem = System.currentTimeMillis();
             player.checkManager.dispatchReceiveHandlers(event);
-            if (reachesServer(event)) player.blockActionReconciler.forwarded(packet.sequence());
-            else if (applied != null) player.blockActionReconciler.rejectUse(packet, applied);
+            if (reachesServer(event, player)) {
+                ForwardHold.Settlement settlement = forwarded -> {
+                    if (forwarded) player.blockActionReconciler.forwarded(packet.sequence());
+                    else if (applied != null) player.blockActionReconciler.rejectUse(packet, applied);
+                };
+                if (!player.user.getCultConnection().forwardHold().whenSettled(settlement)) settlement.settled(true);
+                if (restart)
+                    player.clientItemUse.restarted(
+                            packet.hand(), restartStack, packet.sequence(), player.packetStateData.acceptedClientTick);
+            } else if (applied != null) player.blockActionReconciler.rejectUse(packet, applied);
         } finally {
             endPacket(player);
         }
@@ -1184,6 +1232,11 @@ public class CheckManagerListener implements OpaqueReceiveListener {
     /** Minecraft#tick ends every client tick with this packet; ClientTickEndTimeout also closes a stalled one. */
     public static void processClientTickEndReceive(PacketReceiveEvent<?> event, CultPlayer player) {
         if (event.getPhase() != ConnectionPhase.PLAY) return;
+        player.lookPlaceRecheck.tickEnded();
+        player.blockActionReconciler.clientTickEnded();
+        player.horseMountLook.clear();
+        player.interpolationOptIn.clientTickEnded();
+        player.sprintState.onTickEndReceived();
         if (!event.isSynthetic()) {
             player.clientTickEndTimeout.onTickEnd(System.nanoTime());
             player.lastClientTickArrivedAt = System.nanoTime();
@@ -1210,14 +1263,20 @@ public class CheckManagerListener implements OpaqueReceiveListener {
      * Ends a Java client tick in its order: the timer judges the boundary, then the look, LocalPlayer#aiStep's effects
      * and the receive checks, then the tick counters and per-tick state. Returns false when the timer cancelled the
      * boundary, which then ends no tick: it neither starts nor closes one, nor runs the tick-end simulation, and the
-     * next accepted tick end closes the tick. The watchdog's synthetic tick end is a recovery boundary and always
-     * closes.
+     * next accepted tick end closes the tick. LocalPlayer's position reminder still counts it. The watchdog's
+     * synthetic tick end is a recovery boundary and always closes.
      */
     private static boolean endJavaClientTick(PacketReceiveEvent<?> event, CultPlayer player) {
         PacketStateData state = player.packetStateData;
         // The timer must judge the boundary before it advances idle physics, attack cooldown, or the tick index.
         player.checkManager.dispatchPrePredictionReceive(event);
-        if (event.isCancelled() && !event.isSynthetic()) return false;
+        if (event.isCancelled() && !event.isSynthetic()) {
+            // The client ran the tick whose end the timer rejects.
+            state.sentPositionCache.onClientTickEnd();
+            BadPacketsJ useRotation = player.checkManager.getListener(BadPacketsJ.class);
+            if (useRotation != null) useRotation.onRejectedTickEnd();
+            return false;
+        }
         // Where a loaded client's LocalPlayer#sendChanges would have sent this tick's MoveVehicle.
         if (!event.isSynthetic()) JavaLoadingRootTick.travel(player);
         // Where a loaded client's LocalPlayer#sendChanges must have sent it and did not.
@@ -1231,6 +1290,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
         // LocalPlayer#aiStep finished before ServerboundClientTickEndPacket.
         onAiStepObserved(player);
         if (playerTicked) onLocalPlayerAttackTick(player);
+        onAiStepStarted(player);
         player.checkManager.dispatchReceiveHandlers(event);
         // Player#tick assigned noPhysics from isSpectator; the next tick's early pushes read it.
         if (playerTicked) state.localPlayerNoPhysics = player.gamemode == GameMode.SPECTATOR;
@@ -1239,6 +1299,11 @@ public class CheckManagerListener implements OpaqueReceiveListener {
         boolean ticked = aiStep || player.localPlayerRemovedThisTick();
         // FlightToggle reads this tick's ClientSprintState#flagBeforeAiStep, which onClientTickEnd releases.
         if (aiStep) FlightToggle.onClientTick(player);
+        // Entity#isAffectedByBlocks excludes the noPhysics spectator, and Entity#canUsePortal a passenger.
+        if (aiStep) {
+            player.localPortalProcess.onAiStep(
+                    player.intersectedWithNetherPortal && player.gamemode != GameMode.SPECTATOR && !player.inVehicle());
+        }
         if (aiStep && !event.isSynthetic() && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_2)) {
             player.ridingJumpCharge.onClientTick(
                     player.compensatedEntities.vehicles.ridingJumpable(), player.boatData.nextVehicleJump);
@@ -1246,7 +1311,8 @@ public class CheckManagerListener implements OpaqueReceiveListener {
             player.ridingJumpCharge.forget();
         }
         player.sprintState.onClientTickEnd();
-        if (!state.receivedMovementThisClientTick) state.sentPositionCache.onTickWithoutMovement();
+        // A synthetic tick end is a timeout, not a client tick that runs LocalPlayer#sendPosition.
+        if (!event.isSynthetic()) state.sentPositionCache.onClientTickEnd();
 
         player.endCountedClientTick();
         if (ticked) state.localPlayerTickedSinceSpawn = true;
@@ -1325,6 +1391,7 @@ public class CheckManagerListener implements OpaqueReceiveListener {
         HeadRotation from = rotationOrigin(player.xRot, player.yRot, yaw, pitch, accepted);
         player.yawBeforeLook = Float.isNaN(player.mountYaw) ? player.xRot : player.mountYaw;
         player.mountYaw = Float.NaN;
+        player.horseMountLook.clear();
         player.xRot = yaw;
         player.yRot = pitch;
         RotationUpdate update = new RotationUpdate(
@@ -1361,7 +1428,6 @@ public class CheckManagerListener implements OpaqueReceiveListener {
         // We can set the new pos after the places
         if (hasPosition) {
             player.packetStateData.clientSidePosition = VectorUtils.clampVector(new Vec3(x, y, z));
-            player.getMovementData().handle(x, y, z);
         }
 
         if (!teleport) player.packetStateData.packetPlayerOnGround = onGround;
@@ -1405,13 +1471,14 @@ public class CheckManagerListener implements OpaqueReceiveListener {
             if (packet instanceof ServerboundSwing swing) {
                 player.serverSwingEcho.classify(swing.hand(), player.lastTransactionReceived.get());
             }
+            if (!player.isBedrockMovement() && sentAfterAiStepStart(packet)) onAiStepStarted(player);
             player.checkManager.dispatchEarlyReceive(event);
             // An early cancel ends this packet's dispatch before the ordinary route.
             if (event.isCancelled()) {
                 player.checkManager.onEarlyCancel(packet);
                 breakPassengerRotationPair(event, player);
             }
-            if (!reachesServer(event)) player.blockActionReconciler.rejectEarly(packet);
+            if (!reachesServer(event, player)) player.blockActionReconciler.rejectEarly(packet);
         }
     }
 

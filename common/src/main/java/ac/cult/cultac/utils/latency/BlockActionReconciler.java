@@ -2,7 +2,6 @@ package ac.cult.cultac.utils.latency;
 
 import ac.cult.blocksim.SimAction;
 import ac.cult.blocksim.engine.SimItemStack;
-import ac.cult.cultac.CultAPI;
 import ac.cult.cultac.events.packets.blockplace.PlaceHandler;
 import ac.cult.cultac.network.event.PacketReceiveEvent;
 import ac.cult.cultac.network.packet.InventoryPackets;
@@ -19,6 +18,7 @@ import ac.cult.cultac.utils.inventory.Inventory;
 import ac.cult.cultac.utils.nmsutil.BlockBreakSpeed;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import org.jetbrains.annotations.Nullable;
@@ -27,6 +27,8 @@ import org.jetbrains.annotations.Nullable;
 public final class BlockActionReconciler {
     /** ServerGamePacketListenerImpl#restartClientLoadTimerAfterRespawn. */
     private static final int CLIENT_LOADED_TIMEOUT_TICKS = 60;
+    /** The sequence of a correction no client action carries, which writes no acknowledgement. */
+    private static final int NO_SEQUENCE = Integer.MIN_VALUE;
 
     private final CultPlayer player;
     private final ArrayDeque<Correction> pending = new ArrayDeque<>();
@@ -37,6 +39,8 @@ public final class BlockActionReconciler {
     private boolean serverWonGame;
     private boolean serverAwaitingLoad;
     private int loadTimerStartTick;
+    private final Set<Integer> rejectedInteractionSlots = new LinkedHashSet<>();
+    private int interactionCorrectionTick = -1;
 
     public BlockActionReconciler(CultPlayer player) {
         this.player = player;
@@ -95,7 +99,7 @@ public final class BlockActionReconciler {
         serverWonGame = false;
         serverDestroyPos = null;
         startLoadTimer();
-        if (!died || player.isBedrockMovement() || CultAPI.INSTANCE.getConfigManager().isObserveOnly()) return;
+        if (!died || player.isBedrockMovement() || player.isObserveOnly()) return;
         lastForwarded = Math.min(lastForwarded, lastConfirmedServerAck);
         for (Correction correction : pending) correction.barrier = Math.min(correction.barrier, lastForwarded);
         int dropped = player.compensatedWorld.highestUnacknowledgedPredictionSequence();
@@ -134,7 +138,7 @@ public final class BlockActionReconciler {
 
     public void rejectPlace(ServerboundUseItemOn packet) {
         // Observe-only forwards a rejected action, so the server acknowledges it.
-        if (CultAPI.INSTANCE.getConfigManager().isObserveOnly()) {
+        if (player.isObserveOnly()) {
             forwarded(packet.sequence());
             return;
         }
@@ -144,7 +148,7 @@ public final class BlockActionReconciler {
     /** A place whose prediction was applied before the action was withheld from the server. */
     public void rejectPlace(ServerboundUseItemOn packet, ClientBlockActions.Prediction prediction) {
         if (player.isBedrockMovement()) return;
-        if (CultAPI.INSTANCE.getConfigManager().isObserveOnly()) {
+        if (player.isObserveOnly()) {
             forwarded(packet.sequence());
             return;
         }
@@ -162,11 +166,41 @@ public final class BlockActionReconciler {
     public void rejectUse(ServerboundUseItem packet, ClientBlockActions.Prediction prediction) {
         if (player.isBedrockMovement()) return;
         if (prediction.writes().isEmpty() && prediction.inventory().isEmpty()) return;
-        if (CultAPI.INSTANCE.getConfigManager().isObserveOnly()) {
+        if (player.isObserveOnly()) {
             forwarded(packet.sequence());
             return;
         }
         enqueue(correction(packet.sequence()), packet.hand(), prediction);
+    }
+
+    /**
+     * An entity interaction withheld from the server: the player storage slots the client can have changed get the
+     * server's values once the server has handled every action forwarded before it. ServerPlayer#tick broadcasts menu
+     * changes once a tick, and these corrections are written at most once a tick; later ones wait for the end of the
+     * server tick or of the client's, whichever comes first.
+     */
+    public void rejectInteract(Collection<Integer> storageSlots) {
+        if (player.isBedrockMovement() || player.isObserveOnly() || storageSlots.isEmpty()) return;
+        rejectedInteractionSlots.addAll(storageSlots);
+        if (interactionCorrectionTick != player.getTick()) correctRejectedInteractions();
+    }
+
+    /** The server tick ended. */
+    public void tickEnded() {
+        if (!rejectedInteractionSlots.isEmpty()) correctRejectedInteractions();
+    }
+
+    /** The client tick ended, which it also does while no server tick end reaches this player. */
+    public void clientTickEnded() {
+        if (!rejectedInteractionSlots.isEmpty()) correctRejectedInteractions();
+    }
+
+    private void correctRejectedInteractions() {
+        interactionCorrectionTick = player.getTick();
+        Correction correction = correction(NO_SEQUENCE);
+        correction.slots.addAll(rejectedInteractionSlots);
+        rejectedInteractionSlots.clear();
+        enqueue(correction);
     }
 
     private void enqueue(Correction correction, Hand hand, ClientBlockActions.Prediction prediction) {
@@ -203,7 +237,7 @@ public final class BlockActionReconciler {
      * as an ABORT with its sequence, which ends the session without destroying the block and acknowledges the sequence.
      */
     public void abortServerDestroy(PacketReceiveEvent<ServerboundPlayerAction> event, ServerboundPlayerAction packet) {
-        if (player.isBedrockMovement() || CultAPI.INSTANCE.getConfigManager().isObserveOnly()) return;
+        if (player.isBedrockMovement() || player.isObserveOnly()) return;
         if (serverDropsActions()) return;
         if (packet.action() != PlayerAction.STOP_DESTROY_BLOCK
                 || !packet.position().equals(serverDestroyPos)) return;
@@ -214,7 +248,7 @@ public final class BlockActionReconciler {
 
     public void rejectDig(ServerboundPlayerAction packet) {
         if (player.isBedrockMovement()) return;
-        if (CultAPI.INSTANCE.getConfigManager().isObserveOnly()) {
+        if (player.isObserveOnly()) {
             forwarded(packet.sequence());
             return;
         }
@@ -278,11 +312,13 @@ public final class BlockActionReconciler {
             if (menuSlot < 0 || item == null) continue;
             slots.add(new InventoryPackets.Slot(0, inventory.serverStateId(), menuSlot, item));
         }
-        BlockPredictionAckSender.sendCorrections(player, correction.sequence, true, updates, slots);
+        BlockPredictionAckSender.sendCorrections(
+                player, correction.sequence, correction.sequence != NO_SEQUENCE, updates, slots);
     }
 
     public void reset() {
         pending.clear();
+        rejectedInteractionSlots.clear();
         lastForwarded = -1;
         lastConfirmedServerAck = -1;
         serverDestroyPos = null;

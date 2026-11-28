@@ -18,7 +18,7 @@ import ac.cult.cultac.checks.impl.combat.ReachCheck;
 import ac.cult.cultac.checks.impl.prediction.DesyncStatus;
 import ac.cult.cultac.checks.impl.prediction.PredictionResult;
 import ac.cult.cultac.checks.impl.verbose.VerboseCodecs;
-import ac.cult.cultac.checks.impl.visibility.AttackMobVisibility;
+import ac.cult.cultac.checks.impl.visibility.AttackEntityVisibility;
 import ac.cult.cultac.checks.impl.visibility.AttackPlayerVisibility;
 import ac.cult.cultac.events.packets.listeners.CheckManagerListener;
 import ac.cult.cultac.events.packets.listeners.PacketPlayerRespawn;
@@ -62,6 +62,7 @@ import ac.cult.cultac.protocol.value.PlayerSpawnInfo;
 import ac.cult.cultac.protocol.value.PositionPath;
 import ac.cult.cultac.protocol.value.Vec3d;
 import ac.cult.cultac.utils.data.packetentity.PacketEntity;
+import ac.cult.cultac.utils.enums.Pose;
 import ac.cult.cultac.utils.inventory.ItemUtil;
 import ac.cult.cultac.utils.latency.ClientComponentRegistries;
 import ac.cult.cultac.utils.math.Vec3;
@@ -211,7 +212,7 @@ class ReachInteractionRangeTest {
     @Test
     void aJavaClientsBoatBeyondReachInPlainSightIsEntityReachsToFlag() throws Exception {
         try (var setup = new Setup()) {
-            Check visibility = setup.player.checkManager.getCheck(AttackMobVisibility.class);
+            Check visibility = setup.player.checkManager.getCheck(AttackEntityVisibility.class);
             visibility.setEnabled(true);
             // The boat's near face 3.7 blocks ahead at the eye's height.
             var ahead = new Vec3(setup.player.x, setup.player.y + 1.62 - .3, setup.player.z + 3.7 + 1.375 / 2);
@@ -240,6 +241,7 @@ class ReachInteractionRangeTest {
             try (var setup = new Setup()) {
                 Check visibility = setup.player.checkManager.getCheck(AttackPlayerVisibility.class);
                 visibility.setEnabled(true);
+                setup.crawl();
                 // LocalPlayer#pick's block clip from the crawling eye inside the grass outline hits the grass.
                 if (!mode.equals("plain")) setup.block(0, 64, -2, "short_grass");
                 if (mode.endsWith("wall")) for (int y = 58; y <= 68; y++) setup.block(0, y, 0, "stone");
@@ -255,6 +257,62 @@ class ReachInteractionRangeTest {
                     assertEquals(1, visibility.violations, mode);
                 }
             }
+        }
+    }
+
+    @Test
+    void aStandingAttackerIsMeasuredFromTheStandingEye() throws Exception {
+        try (var setup = new Setup()) {
+            // Box y 62.7..64.5 with its near face 2.9 ahead: the level look from the crawling eye passes over it standing.
+            var routed = setup.routedAttack(EntityTypeIds.PLAYER, new Vec3(.5, 62.7, 1.7));
+            assertTrue(routed.cancelled());
+            assertEquals(List.of("PlayerHitboxes"), routed.flagged());
+        }
+    }
+
+    @Test
+    void aCrawlingAttackerIsMeasuredFromTheCrawlingEye() throws Exception {
+        try (var setup = new Setup()) {
+            setup.crawl();
+            var routed = setup.routedAttack(EntityTypeIds.PLAYER, new Vec3(.5, 62.7, 1.7));
+            assertFalse(routed.cancelled());
+            assertEquals(List.of(), routed.flagged());
+        }
+    }
+
+    @Test
+    void aStandingAttackerIsNotMeasuredFromTheCrouchingEye() throws Exception {
+        try (var setup = new Setup()) {
+            setup.look(0, 0, 11.5F, 0, 11.5F);
+            // Box y 62.9..64.7 with its near face 2.9 ahead: the look reaching its top edge from the crouching eye
+            // passes over it standing.
+            var routed = setup.routedAttack(EntityTypeIds.PLAYER, new Vec3(.5, 62.9, 1.7));
+            assertTrue(routed.cancelled());
+            assertEquals(List.of("PlayerHitboxes"), routed.flagged());
+        }
+    }
+
+    @Test
+    void aSneakingAttackerIsMeasuredFromTheCrouchingEye() throws Exception {
+        try (var setup = new Setup()) {
+            setup.player.isSneaking = true;
+            setup.player.refreshPlayerPose();
+            assertEquals(Pose.CROUCHING, setup.player.pose);
+            setup.look(0, 0, 11.5F, 0, 11.5F);
+            var routed = setup.routedAttack(EntityTypeIds.PLAYER, new Vec3(.5, 62.9, 1.7));
+            assertFalse(routed.cancelled());
+            assertEquals(List.of(), routed.flagged());
+        }
+    }
+
+    @Test
+    void anAttackKeepsTheEyeOfThePoseItWasSentFrom() throws Exception {
+        try (var setup = new Setup()) {
+            setup.crawl();
+            int id = setup.addTarget(EntityTypeIds.PLAYER, new Vec3(.5, 62.7, 1.7));
+            var routed = setup.routedAttack(id, () -> setup.player.refreshPlayerPose(Pose.STANDING));
+            assertFalse(routed.cancelled());
+            assertEquals(List.of(), routed.flagged());
         }
     }
 
@@ -651,6 +709,7 @@ class ReachInteractionRangeTest {
     @Test
     void aTargetMovingAwayPastTheMinimumReachIsJudgedAtItsFarthestPosition() throws Exception {
         try (var setup = new Setup()) {
+            setup.standOnAFloor();
             setup.hold(0, null);
             setup.hold(1, "{\"min_reach\":2,\"max_reach\":4.5,\"hitbox_margin\":0.125}");
             setup.rotate(90);
@@ -664,6 +723,7 @@ class ReachInteractionRangeTest {
     @Test
     void aMarginOnlyHitIsJudgedAtTheFarthestCornerOfTheTargetBoxes() throws Exception {
         try (var setup = new Setup()) {
+            setup.standOnAFloor();
             setup.hold(0, "{\"max_reach\":4.5,\"hitbox_margin\":0.125}");
             setup.hold(1, "{\"min_reach\":2,\"max_reach\":4.5,\"hitbox_margin\":0.125}");
             setup.rotate(0);
@@ -678,6 +738,7 @@ class ReachInteractionRangeTest {
     @Test
     void aMarginHitOnATargetMovingAwayIsBoundedByItsNearestPointForTheMaximum() throws Exception {
         try (var setup = new Setup()) {
+            setup.standOnAFloor();
             setup.hold(0, "{\"max_reach\":3,\"hitbox_margin\":0.3}");
             setup.rotate(0);
             setup.tickEnd();
@@ -733,6 +794,7 @@ class ReachInteractionRangeTest {
     @Test
     void aMarginHitFromInsideTheGrownTargetBoxesIsJudgedAtItsFarthestProjection() throws Exception {
         try (var setup = new Setup()) {
+            setup.standOnAFloor();
             setup.hold(0, "{\"min_reach\":2,\"max_reach\":4.5,\"hitbox_margin\":1}");
             setup.hold(1, "{\"min_reach\":4.3,\"max_reach\":4.5,\"hitbox_margin\":1}");
             setup.rotate(0);
@@ -744,6 +806,7 @@ class ReachInteractionRangeTest {
     @Test
     void aMarginHitFromInsideTheGrownTargetBoxesThatMissesTheirUnionIsJudgedAtItsFarthestProjection() throws Exception {
         try (var setup = new Setup()) {
+            setup.standOnAFloor();
             setup.hold(0, "{\"min_reach\":2,\"max_reach\":4.5,\"hitbox_margin\":1}");
             setup.hold(1, "{\"min_reach\":4.3,\"max_reach\":4.5,\"hitbox_margin\":1}");
             setup.rotate(0);
@@ -862,6 +925,7 @@ class ReachInteractionRangeTest {
     @Test
     void aTargetMovedOnlyByBundledMovementsIsJudgedWithoutAMargin() throws Exception {
         try (var setup = new Setup()) {
+            setup.standOnAFloor();
             assertFalse(setup.attack(2.99));
             assertTrue(setup.attack(3.01));
             assertEquals(List.of(), setup.attackAfter(2.99, entity -> setup.moveAwayAndBack(entity, 4)));
@@ -873,6 +937,7 @@ class ReachInteractionRangeTest {
     @Test
     void aTargetWhoseQueueFoldedKeepsTheMargin() throws Exception {
         try (var setup = new Setup()) {
+            setup.standOnAFloor();
             assertEquals(List.of(), setup.attackAfter(3.01, entity -> setup.moveAwayAndBack(entity, 200)));
             assertEquals(List.of("EntityReach"), setup.attackAfter(3.10, entity -> setup.moveAwayAndBack(entity, 200)));
         }
@@ -953,9 +1018,12 @@ class ReachInteractionRangeTest {
         assertEquals(
                 List.of(),
                 teleportThenMoveFlags(
-                        new Vec3(.5, 64, 21.3),
+                        new Vec3(.5, 64, 5.3),
                         (setup, id) -> {
-                            setup.teleport(id, new Vec3(.5, 64, 31.3));
+                            setup.teleport(id, new Vec3(.5, 64, 8.3));
+                            // The teleport's steps end first; a sync landing on steps still owed would send the
+                            // zombie back along them.
+                            for (int tick = 0; tick < 6; tick++) setup.tickEnd();
                             setup.sendPositionSync(id, new Vec3(.5, 64, 1.3));
                             setup.pongThrough(setup.player.lastTransactionSent.get() + 1);
                         },
@@ -1237,6 +1305,7 @@ class ReachInteractionRangeTest {
     @Test
     void boatsAreBoundedByTheEntityInteractionRange() throws Exception {
         try (var setup = new Setup()) {
+            setup.standOnAFloor();
             for (String key : List.of("oak_boat", "oak_chest_boat", "bamboo_raft", "bamboo_chest_raft")) {
                 int type = EntityTypes.defaults().byKey(key).id();
                 assertEquals(List.of(), setup.attackBoat(type, 2.9, 0), key);
@@ -1250,6 +1319,7 @@ class ReachInteractionRangeTest {
     @Test
     void aMovingBoatIsJudgedWhereverItsInterpolationMayHaveIt() throws Exception {
         try (var setup = new Setup()) {
+            setup.standOnAFloor();
             assertEquals(List.of(), setup.attackBoat(EntityTypeIds.OAK_BOAT, 3.5, -1));
             assertEquals(List.of(), setup.attackBoat(EntityTypeIds.OAK_BOAT, 2.9, 1));
             assertEquals(List.of("EntityReach"), setup.attackBoat(EntityTypeIds.OAK_BOAT, 3.1, 1));
@@ -1895,6 +1965,17 @@ class ReachInteractionRangeTest {
         }
 
         Routed routedAttack(int id) {
+            return routedAttack(id, () -> {});
+        }
+
+        // Player#updatePlayerPose under a block over the head: neither the standing nor the crouching box fits.
+        void crawl() {
+            block(0, 65, -2, "stone");
+            player.refreshPlayerPose();
+            assertEquals(Pose.SWIMMING, player.pose);
+        }
+
+        Routed routedAttack(int id, Runnable beforeTickEnd) {
             var packet = new ServerboundInteract(id, InteractAction.ATTACK, Hand.MAIN_HAND, Optional.empty(), false);
             var event =
                     new PacketReceiveEvent<>(fixture.user, ConnectionPhase.PLAY, ServerboundPackets.INTERACT, packet);
@@ -1902,6 +1983,7 @@ class ReachInteractionRangeTest {
                     checks.stream().mapToDouble(check -> check.violations).toArray();
             player.checkManager.dispatchEarlyReceive(event);
             if (!event.isCancelled()) player.checkManager.dispatchReceiveHandlers(event);
+            beforeTickEnd.run();
             for (Check check : checks) {
                 if (check instanceof ReachCheck reach) reach.onPlayerTickEnd(null);
             }

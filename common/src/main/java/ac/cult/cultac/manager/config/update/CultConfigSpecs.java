@@ -1,7 +1,7 @@
 package ac.cult.cultac.manager.config.update;
 
+import ac.cult.cultac.checks.CheckNames;
 import ac.cult.cultac.utils.anticheat.LogUtil;
-import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URLDecoder;
@@ -54,25 +54,6 @@ import org.jetbrains.annotations.Nullable;
 public final class CultConfigSpecs {
 
     /**
-     * Cult-only settings in {@code cult.yml}; v2 adds Bedrock position reconciliation.
-     *
-     * <p>v2 → v3: FairReach's absolute {@code max-reach} becomes {@code reach-leniency} on top of
-     * the player's own reach, so an old limit becomes its distance past the 3-block default.
-     */
-    public static @NotNull ConfigUpdater.Spec cultSettings() {
-        return ConfigUpdater.Spec.builder("/cult/", 3, ConfigUpdater.ConfigFlavor.V2)
-                .migration(3, CultConfigSpecs::fairReachLeniency)
-                .build();
-    }
-
-    private static void fairReachLeniency(MigrationContext ctx) {
-        Object maxReach = ctx.input().get("cult.checks.fair-reach.max-reach");
-        if (!(maxReach instanceof Number number)) return;
-        BigDecimal leniency = new BigDecimal(number.toString()).subtract(BigDecimal.valueOf(3));
-        ctx.output().put("cult.checks.fair-reach.reach-leniency", leniency.doubleValue());
-    }
-
-    /**
      * Spec for the main {@code config.yml}.
      *
      * <p>v9 → v10: migrates Cult 2.x's {@code history:} block out of
@@ -107,9 +88,13 @@ public final class CultConfigSpecs {
      * <p>v18 → v19: adds {@code bridge.enabled}; default rewriting adds the key.
      *
      * <p>v19 → v20: adds {@code cloud.uncaptured-servers}; default rewriting adds the key.
+     *
+     * <p>v20 → v21: adds {@code linear-interpolation-opt-in} and {@code linear-interpolation-channels}; default
+     * rewriting adds the keys.
      */
     public static @NotNull ConfigUpdater.Spec mainConfig() {
-        return ConfigUpdater.Spec.builder("/config/", 20, ConfigUpdater.ConfigFlavor.V2)
+        return ConfigUpdater.Spec.builder("/config/", 21, ConfigUpdater.ConfigFlavor.V2)
+                .operatorStamp(CheckNames.CONFIG_KEY, CheckNames.FIRST)
                 .migration(10, ctx -> {
                     String typeRaw = ctx.input().getString("history.database.type");
                     String type = typeRaw == null ? null : typeRaw.trim().toUpperCase(Locale.ROOT);

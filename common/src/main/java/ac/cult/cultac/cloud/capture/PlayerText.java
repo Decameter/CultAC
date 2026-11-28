@@ -52,7 +52,7 @@ import javax.crypto.spec.SecretKeySpec;
  *       and author sent empty, NBT (a shoulder parrot) as an empty compound, and a profile cut to its skin;
  *   <li>from resource pack pushes, the prompt sent empty and the URL as an empty string;
  *   <li>from tab list entries, a display name sent empty, a chat session sent absent, and properties cut to one
- *       unsigned skin; from teams, text components sent empty, the name as one of the stream's own and of the entries
+ *       unsigned skin; from teams, the display name sent empty, the name as one of the stream's own and of the entries
  *       only player names and UUIDs;
  *   <li>from {@code open_screen}, the window's title, and from {@code player_combat_kill}, the death message, each
  *       sent as an empty text;
@@ -617,13 +617,9 @@ public final class PlayerText {
 
     /**
      * {@code packet} without what players write, the same array when it has none, or null when it does not read to its
-     * last byte: such a packet cannot be told clean. Teams are renamed by {@code teams}.
+     * last byte: such a packet cannot be told clean. Teams are renamed by {@code teams}; read with {@code reader}, null
+     * reads afresh.
      */
-    byte[] strip(boolean clientbound, String identifier, byte[] packet, TeamNames teams) {
-        return strip(clientbound, identifier, packet, teams, null);
-    }
-
-    /** As {@link #strip(boolean, String, byte[], TeamNames)}, read with {@code reader}; null reads afresh. */
     byte[] strip(boolean clientbound, String identifier, byte[] packet, TeamNames teams, Reader reader) {
         return strip(clientbound, identifier, packet, 0, packet.length, teams, reader);
     }
@@ -676,15 +672,11 @@ public final class PlayerText {
         }
 
         /**
-         * A buffer holding {@code packet} as {@link Unpooled#wrappedBuffer(byte[])} does: its bytes from index 0, the
-         * reader index and marks at 0 and the writer index at its length. Its capacity may be larger: a walk reads only
-         * between the indices. Valid until the next call.
+         * A buffer holding the {@code length} bytes of {@code packet} from {@code offset} as
+         * {@link Unpooled#wrappedBuffer(byte[])} holds a packet: its bytes from index 0, the reader index and marks at 0
+         * and the writer index at its length. Its capacity may be larger: a walk reads only between the indices. Valid
+         * until the next call.
          */
-        ByteBuf wrap(byte[] packet) {
-            return wrap(packet, 0, packet.length);
-        }
-
-        /** As {@link #wrap(byte[])}, for the packet the {@code length} bytes of {@code packet} from {@code offset}. */
         ByteBuf wrap(byte[] packet, int offset, int length) {
             if (length == 0 || length > MAX_KEPT_BYTES) return Unpooled.wrappedBuffer(packet, offset, length);
             ByteBuf in = kept;
@@ -942,8 +934,8 @@ public final class PlayerText {
         }
 
         /**
-         * A team: its name sent as the stream's name for it, its mode and options kept, its display name, prefix and
-         * suffix sent empty, and of its entries only player names and UUIDs kept.
+         * A team: its name sent as the stream's name for it, its mode, options, prefix and suffix kept, its display name
+         * sent empty, and of its entries only player names and UUIDs kept.
          */
         private void team() {
             int start = in.readerIndex();
@@ -954,8 +946,8 @@ public final class PlayerText {
             if (mode == 0 || mode == 2) {
                 if (version.atLeast(ProtocolVersion.V26_2)) {
                     text(); // Display name.
-                    text(); // Prefix.
-                    text(); // Suffix.
+                    PlayerTextWire.nbt(in); // Prefix.
+                    PlayerTextWire.nbt(in); // Suffix.
                     Wire.readVarInt(in); // Name tags.
                     Wire.readVarInt(in); // Collisions.
                     if (in.readBoolean()) Wire.readVarInt(in); // Colour.
@@ -971,8 +963,8 @@ public final class PlayerText {
                         string(); // Collisions.
                     }
                     Wire.readVarInt(in); // Colour.
-                    text(); // Prefix.
-                    text(); // Suffix.
+                    PlayerTextWire.nbt(in); // Prefix.
+                    PlayerTextWire.nbt(in); // Suffix.
                 }
             }
             if (mode == 0 || mode == 3 || mode == 4) {

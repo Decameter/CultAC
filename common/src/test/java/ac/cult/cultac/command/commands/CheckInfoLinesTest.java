@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import ac.cult.cultac.bedrock.replay.offline.OfflineCultTestBootstrap;
+import ac.cult.cultac.checks.CheckNames;
 import ac.cult.cultac.checks.info.CheckCatalog;
 import ac.cult.cultac.checks.info.CheckCategory;
 import ac.cult.cultac.checks.info.CheckPolicy;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
 
 class CheckInfoLinesTest {
     private static final CheckCatalog.Entry SPRINT_A = CheckCatalog.find("SprintA");
+    private static final CheckCatalog.Entry SPRINT_B = CheckCatalog.find("SprintB");
     private static final CheckCatalog.Entry SPRINT_D = CheckCatalog.find("SprintD");
     private static final CheckCatalog.Entry TIMER = CheckCatalog.find("Timer");
 
@@ -89,18 +91,18 @@ class CheckInfoLinesTest {
     @Test
     void anExperimentalCheckIsOffWhileExperimentalChecksAreOff() {
         assertEquals(
-                "None, experimental checks are off", CheckInfoLines.punishments(view(false, "5:5 [alert]"), SPRINT_D));
+                "None, experimental checks are off", CheckInfoLines.punishments(view(false, "5:5 [alert]"), SPRINT_B));
     }
 
     @Test
     void aGroupListsItsChecksByHandling() {
         CheckInfoLines.View view = view(false, "20:0 ban %player%");
         Map<Handling, List<CheckCatalog.Entry>> byHandling =
-                CheckInfoLines.byHandling(view, List.of(TIMER, SPRINT_D, SPRINT_A));
+                CheckInfoLines.byHandling(view, List.of(TIMER, SPRINT_B, SPRINT_A));
         assertEquals(List.of(Handling.AUTOMATIC, Handling.NONE, Handling.OFF), List.copyOf(byHandling.keySet()));
         assertEquals(List.of(SPRINT_A), byHandling.get(Handling.AUTOMATIC));
         assertEquals(List.of(TIMER), byHandling.get(Handling.NONE));
-        assertEquals(List.of(SPRINT_D), byHandling.get(Handling.OFF));
+        assertEquals(List.of(SPRINT_B), byHandling.get(Handling.OFF));
     }
 
     @Test
@@ -116,9 +118,9 @@ class CheckInfoLinesTest {
     void didYouMeanLeavesOutTheExperimentalMark() {
         ConfigManager config = config();
         when(config.getStringElse(eq("info-unknown"), anyString())).thenReturn("&cUnknown check: &f%query%");
-        List<Component> lines = CheckInfoLines.unknown(mock(Sender.class), view(config), "sprintd");
+        List<Component> lines = CheckInfoLines.unknown(mock(Sender.class), view(config), "sprintb");
         assertEquals(
-                "Did you mean: SprintD",
+                "Did you mean: SprintB",
                 PlainTextComponentSerializer.plainText().serialize(lines.get(1)));
     }
 
@@ -140,6 +142,52 @@ class CheckInfoLinesTest {
         assertEquals(
                 "Unknown check: " + query,
                 PlainTextComponentSerializer.plainText().serialize(lines.getFirst()));
+    }
+
+    @Test
+    void aMergedCheckListsEachFormerName() {
+        CheckInfoLines.View view = view(stamped(3));
+        assertEquals(
+                List.of("Formerly MultiActionsI, MultiActionsJ, MultiActionsK, MultiActionsL, MultiActionsS"
+                        + " (check names 1-2)"),
+                nameLines(view, view.find("InventoryD"), "InventoryD"));
+    }
+
+    @Test
+    void aNameOfAnotherVersionFindsTheCheckAndSaysItsNameHere() {
+        CheckInfoLines.View view = view(stamped(3));
+        CheckCatalog.Entry entry = view.find("MultiActionsH");
+        assertEquals(
+                List.of(
+                        "Formerly MultiActionsH (check names 1-2)",
+                        "MultiActionsH (check names 1-2) is InventoryC here"),
+                nameLines(view, entry, "MultiActionsH"));
+    }
+
+    @Test
+    void aNameOfThisVersionSaysItMeantAnotherCheckElsewhere() {
+        CheckInfoLines.View view = view(stamped(3));
+        CheckCatalog.Entry entry = view.find("MultiActionsC");
+        assertEquals("MultiActionsE", entry.name(1));
+        assertEquals(
+                List.of(
+                        "Formerly MultiActionsE (check names 1-2)",
+                        "MultiActionsC (check names 1-2) is InventoryA here"),
+                nameLines(view, entry, "MultiActionsC"));
+    }
+
+    private static List<String> nameLines(CheckInfoLines.View view, CheckCatalog.Entry entry, String query) {
+        List<String> lines = new ArrayList<>();
+        for (Component line : CheckInfoLines.names(mock(Sender.class), view, entry, query)) {
+            lines.add(PlainTextComponentSerializer.plainText().serialize(line));
+        }
+        return lines;
+    }
+
+    private static ConfigManager stamped(int nameVersion) {
+        ConfigManager config = config();
+        when(config.<Object>getElse(CheckNames.CONFIG_KEY, null)).thenReturn(nameVersion);
+        return config;
     }
 
     private static List<String> groupLines() {

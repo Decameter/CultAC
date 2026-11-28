@@ -7,9 +7,9 @@ import ac.cult.cultac.bedrock.prediction.api.BedrockMovementResult;
 import ac.cult.cultac.bedrock.prediction.geometry.Vec3d;
 import ac.cult.cultac.bedrock.prediction.geometry.WorldCollisionBox;
 import ac.cult.cultac.bedrock.prediction.input.BedrockInputFrame;
-import ac.cult.cultac.bedrock.prediction.model.Medium;
 import ac.cult.cultac.bedrock.prediction.integration.BedrockMovementInputFactory.Input;
 import ac.cult.cultac.bedrock.prediction.integration.BedrockProfileState.Entry;
+import ac.cult.cultac.bedrock.prediction.model.Medium;
 import ac.cult.cultac.bedrock.prediction.simulation.BedrockForwardTick;
 import ac.cult.cultac.bedrock.prediction.simulation.BedrockImmobileTick;
 import ac.cult.cultac.bedrock.prediction.simulation.BedrockImmobileTick.Result;
@@ -33,6 +33,7 @@ import ac.cult.cultac.checks.impl.prediction.SimulationContext.HardCollidingEnti
 import ac.cult.cultac.checks.impl.prediction.pipeline.MovementEngine;
 import ac.cult.cultac.checks.impl.prediction.stage.MovementModifiers;
 import ac.cult.cultac.checks.impl.prediction.stage.VelocityTransformer;
+import ac.cult.cultac.checks.impl.prediction.stage.uncertainty.UncertaintyHandler;
 import ac.cult.cultac.checks.impl.prediction.stage.uncertainty.ValidMovements;
 import ac.cult.cultac.checks.impl.prediction.stage.world.WorldData;
 import ac.cult.cultac.checks.impl.prediction.stage.world.WorldStageBuilder;
@@ -50,21 +51,12 @@ import org.cloudburstmc.protocol.bedrock.data.PlayerAuthInputData;
 public final class BedrockMovementEngine implements MovementEngine {
     private static final boolean[] MOVE_ONLY = {false};
     private static final boolean[] HOLD_VARIANTS = {false, true};
+    private static final int SPIN_REBOUND_VARIANTS = 8;
 
     public static final BedrockMovementEngine INSTANCE = new BedrockMovementEngine();
     private final BedrockMovementInputFactory inputFactory = new BedrockMovementInputFactory();
 
     private BedrockMovementEngine() {}
-
-    public PredictionCommit relocatePassenger(
-            PredictionCarry carry, Vec3 position, ac.cult.cultac.bedrock.protocol.BedrockCoordinateFrame coordinates) {
-        var entries = BedrockProfileState.profileEntries(carry).stream()
-                .map(entry -> entry.withState(entry.state()
-                        .withCoordinateFrame(coordinates)
-                        .withPhysicalFeetPosition(BedrockVectorAdapter.toBedrock(position), 0.0D)))
-                .toList();
-        return new PredictionCommit(new BedrockNextTickStates(entries), Set.of(Vec3.ZERO));
-    }
 
     public PredictionCommit advancePassenger(CultPlayer player, PredictionCarry carry, SimulationContext context) {
         Input input = inputFactory.create(player, context);
@@ -137,6 +129,7 @@ public final class BedrockMovementEngine implements MovementEngine {
                     }
                 }
                 addShownElsewhere(output, player, context, bedrockInput, previousEntry, vector);
+                addSpinRebounds(output, player, context, bedrockInput, previousEntry, vector);
             }
         }
         return output.isEmpty()
@@ -152,6 +145,8 @@ public final class BedrockMovementEngine implements MovementEngine {
                         : player.bedrockState.applyConfirmedBoundingBoxSize(
                                 previousEntry.state(), bedrockInput.inputFrame(), context.getScale());
         if (context.isBedrockLerpStep()) boundingBoxState = boundingBoxState.withLerpStep();
+        // A tick that does not move the actor does not run its spin either.
+        if (!bedrockInput.actorMovementTick()) bedrockInput = bedrockInput.withSpinHits(0);
         // A tick the chunk view holds takes a teleport without moving and leaves the actor off the ground, so the
         // next tick moves normally from the air. It does not move, so it keeps the collisions its last move reported.
         if (bedrockInput.heldByChunkView()) {
@@ -235,6 +230,31 @@ public final class BedrockMovementEngine implements MovementEngine {
         }
     }
 
+    /**
+     * A spin that ends on this tick may have met more mobs than Cult's boxes prove: the tick is also its move off each
+     * count up to every mob that may stand within its reach. A count past {@link #SPIN_REBOUND_VARIANTS} more leaves
+     * no velocity a move could tell from the last one tried.
+     */
+    private void addSpinRebounds(
+            LinkedHashMap<CandidateKey, PredVector> output,
+            CultPlayer player,
+            SimulationContext context,
+            Input bedrockInput,
+            Entry previousEntry,
+            PredVector vector) {
+        var contact = bedrockInput.movementContext().entityContactState().spinContact();
+        if (contact.possible() == contact.hits()
+                || !bedrockInput.actorMovementTick()
+                || !bedrockInput.inputIntent().riptide().stopSpinAttack()) return;
+        int most = Math.min(contact.possible(), contact.hits() + SPIN_REBOUND_VARIANTS);
+        for (int hits = contact.hits() + 1; hits <= most; hits++) {
+            SimulatedEntry simulated = simulate(player, context, bedrockInput.withSpinHits(hits), previousEntry);
+            for (Candidate movementCandidate : simulated.candidates()) {
+                addCandidate(output, simulated.input(), simulated.simulationInput(), movementCandidate, vector);
+            }
+        }
+    }
+
     /** Returns the sampled region itself when it holds every shape the candidates' moves fetch. */
     private static BedrockCollisionSampleRegion fetchedRegion(
             BedrockCollisionSampleRegion sampled, List<Candidate> candidates) {
@@ -286,13 +306,10 @@ public final class BedrockMovementEngine implements MovementEngine {
         // The travel already collided and stepped: its move is the client's. Only the range the order of its solid
         // actors gives its end widens it.
         return new ValidMovements(
-                initialStartingVelocity,
-                player,
-                result,
-                handlers(player, result, initialStartingVelocity));
+                initialStartingVelocity, player, result, handlers(player, result, initialStartingVelocity));
     }
 
-    private static List<ac.cult.cultac.checks.impl.prediction.stage.uncertainty.UncertaintyHandler> handlers(
+    private static List<UncertaintyHandler> handlers(
             CultPlayer player, PredictionResult result, PredVector initialStartingVelocity) {
         boolean range = BedrockActorOrderRangeHandler.range(initialStartingVelocity) != null;
         boolean slack = BedrockActorPushHandler.touched(player, result.getSimulationContext());
@@ -541,6 +558,33 @@ public final class BedrockMovementEngine implements MovementEngine {
                     Set.of(Vec3.ZERO));
         }
         return applyImmobileStateToCarry(states, input.inputFrame(), trustedMayFly(player), input.worldSnapshot());
+    }
+
+    @Override
+    public PredictionCarry applyUnsentTicksToCarry(PredictionCarry carry, long ticks, boolean dolphinNearby) {
+        // No jump is held over such ticks, so a jump delay ends with them.
+        return carry instanceof BedrockNextTickStates states
+                ? new BedrockNextTickStates(states.profileEntries().stream()
+                        .map(entry -> entry.state().isVehicle()
+                                ? entry
+                                : new Entry(
+                                        entry.state().afterUnsentTicks(ticks, dolphinNearby),
+                                        entry.mobJumpComponent().afterHeldTick(false)))
+                        .toList())
+                : carry;
+    }
+
+    @Override
+    public boolean dolphinNearCarry(CultPlayer player, PredictionCarry carry) {
+        return carry instanceof BedrockNextTickStates states
+                && states.profileEntries().stream()
+                        .map(Entry::state)
+                        .anyMatch(state -> !state.isVehicle()
+                                && BedrockEntityContactFactory.dolphinNear(
+                                        player.compensatedEntities,
+                                        state.physicalFeetPosition(),
+                                        state.playerDimensions(),
+                                        state.coordinateFrame()));
     }
 
     public PredictionCarry applyAcknowledgedGlidingToCarry(PredictionCarry carry, boolean actorGliding) {

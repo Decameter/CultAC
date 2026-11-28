@@ -136,7 +136,7 @@ public abstract class AutoClickCheck extends Check implements CheckListener, Cli
             } else if (lastDiggingAction == PlayerAction.ABORT_DESTROY_BLOCK) { // Buggy cancel digging
                 // Brute force eye height because desync
                 Vector3dm playerPos = new Vector3dm(x, y, z);
-                for (double eyeHeight : player.getPossibleEyeHeights()) {
+                for (double eyeHeight : player.getPoseEyeHeights()) {
                     Ray trace = new Ray(
                             player,
                             playerPos.getX(),
@@ -146,8 +146,7 @@ public abstract class AutoClickCheck extends Check implements CheckListener, Cli
                             player.yRot);
                     Vector3dm endVec = trace.getPointAtDistance(5);
 
-                    SimpleCollisionBox hitbox =
-                            new SimpleCollisionBox(diggingLocation).expand(0.1); // Give some more lenience
+                    SimpleCollisionBox hitbox = new SimpleCollisionBox(diggingLocation).expand(0.1);
                     Vector3dm intercept = ReachUtils.calculateIntercept(hitbox, playerPos, endVec)
                             .getFirst();
 

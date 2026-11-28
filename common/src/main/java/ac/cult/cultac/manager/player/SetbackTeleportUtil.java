@@ -35,7 +35,7 @@ public class SetbackTeleportUtil extends CultProcessor
     // Sync to netty
     public final ConcurrentLinkedDeque<TeleportData> pendingTeleports = new ConcurrentLinkedDeque<>();
 
-    private final CorrectionState corrections = new CorrectionState();
+    private final CorrectionState corrections = new CorrectionState(pendingTeleports);
     private final SafePositionTracker safePositions = new SafePositionTracker(player, this);
     private final MovementGate gate = new MovementGate(player, corrections, this);
     private final CorrectionBuilder builder = new CorrectionBuilder(player);
@@ -315,6 +315,15 @@ public class SetbackTeleportUtil extends CultProcessor
     @Override
     public boolean isPendingSetback() {
         return corrections.isPending();
+    }
+
+    /** Whether the server holds none of the positions the client sent since its movement was first withheld. */
+    public boolean withholdsClientActions() {
+        boolean enforced = !player.isDisabled() && player.shouldEnforceMovementSetbacks();
+        if (player.isBedrockMovement()) {
+            return blocksBedrockTranslatedMovement() || enforced && shouldBlockMovement(true);
+        }
+        return isPendingSetback() || enforced && shouldBlockMovement();
     }
 
     /** Whether the player is in an unloaded chunk far enough from the correction that it cannot be the reason. */

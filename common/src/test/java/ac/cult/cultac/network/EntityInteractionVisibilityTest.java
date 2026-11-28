@@ -9,7 +9,9 @@ import ac.cult.blocksim.entity.EntityTypeIds;
 import ac.cult.blocksim.entity.EntityTypes;
 import ac.cult.cultac.CultAPI;
 import ac.cult.cultac.bedrock.MovementPlatform;
+import ac.cult.cultac.checks.Check;
 import ac.cult.cultac.checks.impl.visibility.InteractEntityVisibility;
+import ac.cult.cultac.checks.impl.visibility.InteractPlayerVisibility;
 import ac.cult.cultac.events.packets.listeners.CheckManagerListener;
 import ac.cult.cultac.events.packets.listeners.PacketPlayerRespawn;
 import ac.cult.cultac.network.codec.ModelRegistryNamesState;
@@ -95,20 +97,20 @@ class EntityInteractionVisibilityTest {
                 setup.wall(wall);
                 for (var action : actions) {
                     for (var hand : Hand.values()) {
-                        double before = setup.check.violations;
+                        double before = setup.owner(type).violations;
                         assertFalse(setup.fixture.channel.writeInbound(setup.encode(42, action, hand)));
                         assertNull(setup.fixture.channel.readInbound());
-                        assertEquals(before + 1, setup.check.violations);
+                        assertEquals(before + 1, setup.owner(type).violations);
                     }
                 }
             }
             setup.tickEnd();
             setup.wall("air");
-            double before = setup.check.violations;
+            double before = setup.check.violations + setup.players.violations;
             for (var action : actions) {
                 for (var hand : Hand.values()) setup.fixture.forward(setup.encode(42, action, hand));
             }
-            assertEquals(before, setup.check.violations);
+            assertEquals(before, setup.check.violations + setup.players.violations);
         }
     }
 
@@ -277,6 +279,53 @@ class EntityInteractionVisibilityTest {
             setup.place(.5, 64, 2.2);
             assertFalse(setup.route(42, InteractAction.INTERACT_AT).isCancelled());
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("clients")
+    void aFallingBlockInACobwebFallsAtTheCobwebsStuckSpeed(ProtocolVersion version) throws Exception {
+        try (var setup = new Setup(version)) {
+            // A block spawned in a two-high cobweb, 3992 and 13020 nearer the origin. Stuck from its first move on, it
+            // falls 0.002 a tick between the server's positions, so the eye of the player in the same cobweb stays
+            // inside its box; dropped at full gravity it lands on the stone, behind the cobweb's outline.
+            stuckInCobweb(setup);
+            setup.place(.388561503484, 62.064619825150615, .762475956988);
+            assertFalse(setup.route(42, InteractAction.INTERACT_AT).isCancelled());
+            assertEquals(
+                    62.762752727413970 - 6 * .0020000000298023224,
+                    setup.player.compensatedEntities.getEntity(42).clientPhysicalPosition.y,
+                    1.0E-9);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("clients")
+    void aFallingBlockStuckInACobwebIsStillOutOfRangeFromBelowIt(ProtocolVersion version) throws Exception {
+        try (var setup = new Setup(version)) {
+            // The eye is 3.48 from the stuck block's box and 2.83 from where the block lands at full gravity.
+            stuckInCobweb(setup);
+            setup.place(2.6853687570533, 57.98, .66041931685);
+            assertTrue(setup.route(42, InteractAction.INTERACT_AT).isCancelled());
+        }
+    }
+
+    private static void stuckInCobweb(Setup setup) throws Exception {
+        var world = setup.player.compensatedWorld;
+        world.applyBlockChangeRawDANGER(0, 61, 0, state("stone"));
+        world.applyBlockChangeRawDANGER(0, 62, 0, state("cobweb"));
+        world.applyBlockChangeRawDANGER(0, 63, 0, state("cobweb"));
+        setup.spawn(
+                42,
+                "minecraft:falling_block",
+                new Vec3d(.6953687475166, 62.88453983678897, .66041931685),
+                Vec3d.ZERO,
+                14845);
+        setup.sync(42, new Vec3d(.6953687475166, 62.84453983678897, .66041931685));
+        for (int tick = 0; tick < 20; tick++) setup.clientTick();
+        setup.sync(42, new Vec3d(.6953687475166, 62.80254764928897, .66041931685));
+        for (int tick = 0; tick < 21; tick++) setup.clientTick();
+        setup.sync(42, new Vec3d(.6953687475166, 62.76275272741397, .66041931685));
+        for (int tick = 0; tick < 6; tick++) setup.clientTick();
     }
 
     @Test
@@ -690,6 +739,7 @@ class EntityInteractionVisibilityTest {
         final CultPlayer player;
         final ProtocolVersion version;
         final InteractEntityVisibility check;
+        final InteractPlayerVisibility players;
 
         Setup(ProtocolVersion version) throws Exception {
             this.version = version;
@@ -702,6 +752,8 @@ class EntityInteractionVisibilityTest {
             player.checkManager.allChecks.values().forEach(check -> check.setEnabled(false));
             check = player.checkManager.getCheck(InteractEntityVisibility.class);
             check.setEnabled(true);
+            players = player.checkManager.getCheck(InteractPlayerVisibility.class);
+            players.setEnabled(true);
             player.gamemode = GameMode.SURVIVAL;
             player.x = .5;
             player.y = 64;
@@ -715,6 +767,11 @@ class EntityInteractionVisibilityTest {
             world.ensureValidationChunkLoaded(0, -1);
             fixture.registrar.register(routes -> new CheckManagerListener()
                     .registerForwardingEarlyReceivePackets(routes, PacketListenerPriority.LOW));
+        }
+
+        /** The check a right-click on an entity of {@code type} belongs to. */
+        Check owner(int type) {
+            return type == EntityTypeIds.PLAYER ? players : check;
         }
 
         void entity(int id, int type, double z) {

@@ -15,6 +15,7 @@ import ac.cult.cultac.cloud.capture.CaptureStream;
 import ac.cult.cultac.cloud.capture.ChunkIds;
 import ac.cult.cultac.cloud.capture.EngineVerdicts;
 import ac.cult.cultac.cloud.capture.PlayerText;
+import ac.cult.cultac.cloud.capture.ProfileUploads;
 import ac.cult.cultac.cloud.capture.SectionBytes;
 import ac.cult.cultac.cloud.capture.Sections;
 import ac.cult.cultac.cloud.capture.TickFlags;
@@ -27,6 +28,7 @@ import ac.cult.cultac.manager.player.setback.SetbackReason;
 import ac.cult.cultac.network.codec.ClientPacketCodecs;
 import ac.cult.cultac.platform.api.ServerFacts;
 import ac.cult.cultac.platform.api.player.PlatformPlayer;
+import ac.cult.cultac.player.ClientProfile;
 import ac.cult.cultac.player.CultPlayer;
 import ac.cult.cultac.player.PlayerObserver;
 import ac.cult.cultac.protocol.ConnectionPhase;
@@ -97,7 +99,7 @@ import org.jetbrains.annotations.Nullable;
  * disconnect. The {@link SegmentBinder} names the backend a segment belongs to, and the segment uploads on that
  * backend's socket; frames wait until it is bound and the service has answered its JOIN. A segment of a backend in
  * {@code cloud.uncaptured-servers} never joins: the taps pass its packets by unread. Java clients are streamed;
- * Bedrock players are only announced, with a JOIN saying why and a LEAVE.
+ * Bedrock players are only announced, with a JOIN saying why, their client profile and a LEAVE.
  */
 public final class CloudCapture implements PlayerObserver {
     static final String INBOUND = "cult-cloud-in";
@@ -248,6 +250,11 @@ public final class CloudCapture implements PlayerObserver {
             return true;
         }
 
+        /** Whether the connect of the socket of {@code generation} took client profiles; false once it is gone. */
+        default boolean profiles(long generation) {
+            return false;
+        }
+
         int maxFrameBytes();
 
         /** The socket's queue is backed up. */
@@ -382,8 +389,9 @@ public final class CloudCapture implements PlayerObserver {
         };
     }
 
+    // The cloud reads one name per check from every server, whichever name version a server's files are written in.
     private static String checkName(Check check) {
-        String name = check.getCheckName();
+        String name = check.getLatestName();
         return name == null || name.isEmpty() ? check.getClass().getSimpleName() : name;
     }
 
@@ -863,8 +871,9 @@ public final class CloudCapture implements PlayerObserver {
         PredictionDiagnostics.INSTANCE.ended(player);
     }
 
-    /** The segment's socket is let go after its LEAVE. */
+    /** The segment's socket is let go after its LEAVE, and its profile checks with it. */
     private void leaveUplink(Segment owner) {
+        stopProfiles(owner);
         mirror();
         owner.uplink.diagnostics().left(player.getUniqueId());
         owner.uplink.unregister(player.getUniqueId(), owner.registration);
@@ -978,6 +987,39 @@ public final class CloudCapture implements PlayerObserver {
                         ClientPacketCodecs.MODEL_VERSION.protocol());
         stream.join(sink(uplink, generation), join, base, sent);
         if (!unstreamed) mirror();
+        profiles(owner, uplink, generation);
+    }
+
+    /** The client profile goes out when the socket takes it, then is checked every {@link ProfileUploads#CHECK_NANOS}. */
+    private void profiles(Segment owner, Uplink uplink, long generation) {
+        stopProfiles(owner);
+        owner.profiles.reset();
+        Channel tapped = channel;
+        if (tapped == null || !uplink.profiles(generation)) return;
+        sendProfile(owner, generation);
+        owner.profileChecks = tapped.eventLoop()
+                .scheduleAtFixedRate(
+                        guarded("profile", () -> sendProfile(owner, generation)),
+                        ProfileUploads.CHECK_NANOS,
+                        ProfileUploads.CHECK_NANOS,
+                        TimeUnit.NANOSECONDS);
+    }
+
+    private static void stopProfiles(Segment owner) {
+        if (owner.profileChecks != null) owner.profileChecks.cancel(false);
+        owner.profileChecks = null;
+    }
+
+    private void sendProfile(Segment owner, long generation) {
+        Uplink uplink = owner.uplink;
+        if (segment != owner || uplink == null || owner.refused || generation != owner.generation || !stream.joined())
+            return;
+        ClientProfile current = ClientProfile.of(player);
+        long now = System.nanoTime();
+        if (owner.profiles.due(current, now)
+                && uplink.send(generation, IntakeWire.profile(player.getUniqueId(), current), 0)) {
+            owner.profiles.sent(current, now);
+        }
     }
 
     private void reply(Segment owner, long generation, IntakeWire.Reply reply) {
@@ -995,8 +1037,6 @@ public final class CloudCapture implements PlayerObserver {
             case IntakeWire.DiagCutReply cut ->
                 PredictionDiagnostics.INSTANCE.cut(player, uplink.diagnostics(), cut.cut());
             case IntakeWire.DiagLimitsReply ignored -> {}
-            case IntakeWire.PerfLimitsReply ignored -> {}
-            case IntakeWire.PerfStartReply ignored -> {}
             case IntakeWire.TeamStateReply ignored -> {}
             case IntakeWire.TeamSweepReply ignored -> {}
             case IntakeWire.Event ignored -> {}
@@ -1291,7 +1331,7 @@ public final class CloudCapture implements PlayerObserver {
      */
     private IntakeWire.Geometry geometry(ReachCheck.MeasuredAttack attack) {
         SimpleCollisionBox box = attack.box();
-        List<Double> heights = player.getPossibleEyeHeights();
+        List<Double> heights = attack.eyeHeights();
         int count = Math.min(attack.origins().size() * heights.size(), MAX_EYES);
         double[] eyes = new double[count * 3];
         int at = 0;
@@ -1702,6 +1742,11 @@ public final class CloudCapture implements PlayerObserver {
 
         @Nullable
         Future<?> timeout;
+
+        @Nullable
+        Future<?> profileChecks;
+
+        final ProfileUploads profiles = new ProfileUploads();
 
         CaptureStream.Session initialSession;
         boolean initiallyLoggedIn;

@@ -10,13 +10,15 @@ import ac.cult.cultac.cloud.intake.v3.IntakeMessage;
 import ac.cult.cultac.cloud.intake.v3.Join;
 import ac.cult.cultac.cloud.intake.v3.Leave;
 import ac.cult.cultac.cloud.intake.v3.Meta;
-import ac.cult.cultac.cloud.intake.v3.PerfLimits;
 import ac.cult.cultac.cloud.intake.v3.PortalRole;
+import ac.cult.cultac.cloud.intake.v3.Profile;
 import ac.cult.cultac.cloud.intake.v3.Registry;
 import ac.cult.cultac.cloud.intake.v3.Replies;
 import ac.cult.cultac.cloud.intake.v3.TeamRole;
 import ac.cult.cultac.cloud.intake.v3.TeamRoles;
 import ac.cult.cultac.cloud.intake.v3.Unstreamed;
+import ac.cult.cultac.player.ClientClassification;
+import ac.cult.cultac.player.ClientProfile;
 import ac.cult.cultac.player.CultPlayer;
 import ac.cult.cultac.utils.anticheat.LogThrottle;
 import com.github.luben.zstd.EndDirective;
@@ -34,7 +36,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -51,6 +55,8 @@ public final class IntakeWire {
      * as chunk packets.
      */
     public static final int PROTOCOL_5 = 5;
+    /** The client profile version connect offers. */
+    public static final int PROFILE_VERSION = 1;
 
     /** The message flag: what follows the flags byte is compressed, as the socket's zstd frame. */
     public static final int COMPRESSED = 0x01;
@@ -290,6 +296,29 @@ public final class IntakeWire {
         return entry.build();
     }
 
+    /** {@code player}'s client profile; what is not known is left out. */
+    public static byte[] profile(UUID player, ClientProfile profile) {
+        ClientClassification types = profile.classification();
+        Profile.Builder built = Profile.newBuilder()
+                .setPlayer(ByteString.copyFrom(uuid(player)))
+                .setEdition(profile.bedrock() ? Edition.EDITION_BEDROCK : Edition.EDITION_JAVA)
+                .setClientProtocol(profile.protocol())
+                .setBrandType(clientType(types.brandType()))
+                .setChannelType(clientType(types.channelType()))
+                .setModType(clientType(types.modType()));
+        if (profile.version() != null) built.setVersion(truncate(profile.version(), MAX_KEY_BYTES));
+        if (profile.brand() != null) built.setBrand(truncate(profile.brand(), MAX_STRING_BYTES));
+        if (Double.isFinite(profile.horizontalSensitivity()))
+            built.setHorizontalSensitivity(profile.horizontalSensitivity());
+        if (Double.isFinite(profile.verticalSensitivity())) built.setVerticalSensitivity(profile.verticalSensitivity());
+        if (profile.fastMath() != null) built.setFastMath(profile.fastMath());
+        return entry(IntakeMessage.newBuilder().setProfile(built).build());
+    }
+
+    private static String clientType(ClientClassification.Type type) {
+        return type.name().toLowerCase(Locale.ROOT);
+    }
+
     /** An {@code Intake} holding one message: a queued record, which concatenates with others into one. */
     private static byte[] entry(IntakeMessage message) {
         return Intake.newBuilder().addMessages(message).build().toByteArray();
@@ -421,6 +450,32 @@ public final class IntakeWire {
         at = putUInt32(out, at, CodedOutputStream.encodeZigZag32(y));
         out[at++] = (byte) (3 << 3 | WireFormat.WIRETYPE_VARINT);
         return putUInt32(out, at, CodedOutputStream.encodeZigZag32(z));
+    }
+
+    /** A field's tag, as {@link CodedOutputStream#writeTag} writes it. */
+    private static int putTag(byte[] out, int at, int field, int wireType) {
+        return putUInt32(out, at, field << 3 | wireType);
+    }
+
+    /** {@code value} as {@link CodedOutputStream#writeInt32NoTag} writes it: a negative one sign-extended. */
+    private static int putInt32(byte[] out, int at, int value) {
+        return value >= 0 ? putUInt32(out, at, value) : putUInt64(out, at, value);
+    }
+
+    /** {@code value} as an unsigned varint, as {@link CodedOutputStream#writeUInt64NoTag} writes it. */
+    private static int putUInt64(byte[] out, int at, long value) {
+        while ((value & ~0x7FL) != 0) {
+            out[at++] = (byte) (value & 0x7F | 0x80);
+            value >>>= 7;
+        }
+        out[at++] = (byte) value;
+        return at;
+    }
+
+    /** {@code value}'s bytes most significant first, as {@code writeFixed64NoTag(Long.reverseBytes(value))}. */
+    private static int putBigEndian(byte[] out, int at, long value) {
+        for (int shift = 56; shift >= 0; shift -= 8) out[at++] = (byte) (value >>> shift);
+        return at;
     }
 
     /** {@code value} as an unsigned varint, as {@link CodedOutputStream#writeUInt32NoTag} writes it. */
@@ -901,25 +956,19 @@ public final class IntakeWire {
     }
 
     /**
-     * The id of a probe whose body is a 4-byte id alone, {@code id} being its packet id; {@code absent} for any other
-     * packet. Only such a probe goes out as a marker.
+     * The id of a probe whose body is a 4-byte id alone, {@code id} being its packet id and the packet the
+     * {@code length} bytes from {@code offset}; {@code absent} for any other packet. Only such a probe goes out as a
+     * marker.
      */
-    public static long bareId(byte[] packet, int id, long absent) {
-        return bareId(packet, 0, packet.length, id, absent);
-    }
-
-    /** As {@link #bareId(byte[], int, long)}, for the packet the {@code length} bytes from {@code offset}. */
     public static long bareId(byte[] packet, int offset, int length, int id, long absent) {
         if (!bare(length, id)) return absent;
         return pingId(packet, offset, length, id, absent);
     }
 
-    /** Whether a probe's packet is as long as its id and a 4-byte body, {@code id} being its packet id. */
-    public static boolean bare(byte[] packet, int id) {
-        return bare(packet.length, id);
-    }
-
-    /** As {@link #bare(byte[], int)}, for a packet of {@code length} bytes. */
+    /**
+     * Whether a probe's packet of {@code length} bytes is as long as its id and a 4-byte body, {@code id} being its
+     * packet id.
+     */
     public static boolean bare(int length, int id) {
         return id >= 0 && length == varLongBytes(id) + 4;
     }
@@ -1069,37 +1118,42 @@ public final class IntakeWire {
         public void build(UUID player, long seq, byte[] out) {
             int frame = frameBytes(seq);
             int message = nested(FRAME, frame);
-            CodedOutputStream stream = CodedOutputStream.newInstance(out, 0, nested(MESSAGES, message));
-            try {
-                stream.writeTag(MESSAGES, 2);
-                stream.writeUInt32NoTag(message);
-                stream.writeTag(FRAME, 2);
-                stream.writeUInt32NoTag(frame);
-                stream.writeTag(FRAME_PLAYER, 2);
-                stream.writeUInt32NoTag(16);
-                stream.writeFixed64NoTag(Long.reverseBytes(player.getMostSignificantBits()));
-                stream.writeFixed64NoTag(Long.reverseBytes(player.getLeastSignificantBits()));
-                if (seq != 0) stream.writeUInt64(FRAME_SEQ, seq);
-                for (int i = 0; i < count; i++) {
-                    stream.writeTag(FRAME_RECORDS, 2);
-                    stream.writeUInt32NoTag(sizes[i]);
-                    if (kinds[i] == PING_MARKER) {
-                        stream.writeEnum(PING_MARKER, pingKinds[i]);
-                    } else {
-                        stream.writeTag(kinds[i], 2);
-                        stream.writeUInt32NoTag(lengths[i]);
-                        stream.writeRawBytes(payloads[i], offsets[i], lengths[i]);
-                    }
-                    if (sinceLast[i] != 0) stream.writeUInt64(ADVANCE_NANOS, sinceLast[i]);
-                    if (tickDeltas[i] != 0) stream.writeSInt32(TICK_DELTA, tickDeltas[i]);
-                    if (pingKinds[i] != 0 && kinds[i] != PING_MARKER) stream.writeEnum(PING_KIND, pingKinds[i]);
-                    if (skips[i] != 0) stream.writeUInt32(SKIPPED_PINGS, skips[i]);
+            int end = nested(MESSAGES, message);
+            Objects.checkFromIndexSize(0, end, out.length);
+            int at = putTag(out, 0, MESSAGES, WireFormat.WIRETYPE_LENGTH_DELIMITED);
+            at = putUInt32(out, at, message);
+            at = putTag(out, at, FRAME, WireFormat.WIRETYPE_LENGTH_DELIMITED);
+            at = putUInt32(out, at, frame);
+            at = putTag(out, at, FRAME_PLAYER, WireFormat.WIRETYPE_LENGTH_DELIMITED);
+            at = putUInt32(out, at, 16);
+            at = putBigEndian(out, at, player.getMostSignificantBits());
+            at = putBigEndian(out, at, player.getLeastSignificantBits());
+            if (seq != 0) at = putUInt64(out, putTag(out, at, FRAME_SEQ, WireFormat.WIRETYPE_VARINT), seq);
+            for (int i = 0; i < count; i++) {
+                at = putTag(out, at, FRAME_RECORDS, WireFormat.WIRETYPE_LENGTH_DELIMITED);
+                at = putUInt32(out, at, sizes[i]);
+                if (kinds[i] == PING_MARKER) {
+                    at = putInt32(out, putTag(out, at, PING_MARKER, WireFormat.WIRETYPE_VARINT), pingKinds[i]);
+                } else {
+                    at = putTag(out, at, kinds[i], WireFormat.WIRETYPE_LENGTH_DELIMITED);
+                    at = putUInt32(out, at, lengths[i]);
+                    System.arraycopy(payloads[i], offsets[i], out, at, lengths[i]);
+                    at += lengths[i];
                 }
-                if (serverTick >= 0) stream.writeUInt64(FRAME_SERVER_TICK, serverTick);
-                stream.checkNoSpaceLeft();
-            } catch (IOException impossible) {
-                throw new UncheckedIOException(impossible);
+                if (sinceLast[i] != 0)
+                    at = putUInt64(out, putTag(out, at, ADVANCE_NANOS, WireFormat.WIRETYPE_VARINT), sinceLast[i]);
+                if (tickDeltas[i] != 0) {
+                    at = putTag(out, at, TICK_DELTA, WireFormat.WIRETYPE_VARINT);
+                    at = putUInt32(out, at, CodedOutputStream.encodeZigZag32(tickDeltas[i]));
+                }
+                if (pingKinds[i] != 0 && kinds[i] != PING_MARKER)
+                    at = putInt32(out, putTag(out, at, PING_KIND, WireFormat.WIRETYPE_VARINT), pingKinds[i]);
+                if (skips[i] != 0)
+                    at = putUInt32(out, putTag(out, at, SKIPPED_PINGS, WireFormat.WIRETYPE_VARINT), skips[i]);
             }
+            if (serverTick >= 0)
+                at = putUInt64(out, putTag(out, at, FRAME_SERVER_TICK, WireFormat.WIRETYPE_VARINT), serverTick);
+            if (at != end) throw new IllegalStateException("Did not write as much data as expected.");
         }
 
         private int frameBytes(long seq) {
@@ -1276,8 +1330,6 @@ public final class IntakeWire {
                     DiagLimitsReply,
                     DiagWatchReply,
                     DiagCutReply,
-                    PerfLimitsReply,
-                    PerfStartReply,
                     TeamStateReply,
                     TeamSweepReply {
         /** The player it is for; null for a reply to the whole socket. */
@@ -1304,22 +1356,6 @@ public final class IntakeWire {
 
     /** Diagnostics: send the player's SuperDebug of a range. */
     public record DiagCutReply(UUID player, Cut cut) implements Reply {}
-
-    /** Perf: the socket's new limits. */
-    public record PerfLimitsReply(PerfLimits limits) implements Reply {
-        @Override
-        public UUID player() {
-            return null;
-        }
-    }
-
-    /** Perf: record a profile of {@code seconds} under {@code profile}. */
-    public record PerfStartReply(UUID profile, int seconds) implements Reply {
-        @Override
-        public UUID player() {
-            return null;
-        }
-    }
 
     /** Team sync: whether the organization takes portal roles now; replaces the last state. */
     public record TeamStateReply(boolean enabled) implements Reply {
@@ -1404,14 +1440,6 @@ public final class IntakeWire {
                                         cut.getToSeq(),
                                         cut.getFullFromSeq(),
                                         cut.getFullToSeq())));
-                    }
-                }
-                case PERF_LIMITS -> replies.add(new PerfLimitsReply(reply.getPerfLimits()));
-                case PERF_START -> {
-                    var start = reply.getPerfStart();
-                    if (start.getProfile().size() == 16) {
-                        replies.add(new PerfStartReply(uuid(start.getProfile()), (int)
-                                Math.min(Integer.MAX_VALUE, Integer.toUnsignedLong(start.getSeconds()))));
                     }
                 }
                 case TEAM_STATE ->

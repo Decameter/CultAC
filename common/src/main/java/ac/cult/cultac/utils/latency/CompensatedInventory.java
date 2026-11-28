@@ -1,8 +1,10 @@
 package ac.cult.cultac.utils.latency;
 
 import ac.cult.blocksim.data.ItemDefinition;
+import ac.cult.blocksim.engine.MutableBundleContents;
 import ac.cult.blocksim.engine.SimItemStack;
 import ac.cult.blocksim.entity.EntityTypeIds;
+import ac.cult.cultac.CultAPI;
 import ac.cult.cultac.checks.CultProcessor;
 import ac.cult.cultac.checks.impl.badpackets.BadPacketsA;
 import ac.cult.cultac.checks.type.CheckListener;
@@ -15,9 +17,11 @@ import ac.cult.cultac.network.packet.InventoryPackets.CreativeSlot;
 import ac.cult.cultac.network.packet.InventoryPackets.MerchantOffer;
 import ac.cult.cultac.network.protocol.ClientVersion;
 import ac.cult.cultac.player.CultPlayer;
+import ac.cult.cultac.protocol.packet.clientbound.ClientboundContainerClose;
 import ac.cult.cultac.protocol.packet.clientbound.ClientboundMountScreenOpen;
 import ac.cult.cultac.protocol.packet.clientbound.ClientboundOpenScreen;
 import ac.cult.cultac.protocol.packet.clientbound.ClientboundSetHeldSlot;
+import ac.cult.cultac.protocol.packet.serverbound.ServerboundContainerClose;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundInteract;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundPlayerAction;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundSelectBundleItem;
@@ -33,6 +37,7 @@ import ac.cult.cultac.utils.data.packetentity.PacketEntity;
 import ac.cult.cultac.utils.inventory.EquipmentType;
 import ac.cult.cultac.utils.inventory.Inventory;
 import ac.cult.cultac.utils.inventory.InventoryClick;
+import ac.cult.cultac.utils.inventory.InventoryItem;
 import ac.cult.cultac.utils.inventory.InventoryStorage;
 import ac.cult.cultac.utils.inventory.ItemTypes;
 import ac.cult.cultac.utils.inventory.ItemUtil;
@@ -42,17 +47,19 @@ import ac.cult.cultac.utils.inventory.inventory.MenuType;
 import ac.cult.cultac.utils.inventory.inventory.WindowClickType;
 import ac.cult.cultac.utils.inventory.slot.MountSaddleSlot;
 import ac.cult.cultac.utils.inventory.slot.Slot;
+import ac.cult.cultac.utils.lists.CorrectingPlayerInventoryStorage;
 import ac.cult.cultac.utils.nmsutil.EntityTypeUtil;
+import ac.grim.grimac.api.config.ConfigManager;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiPredicate;
+import java.util.function.Predicate;
 import lombok.Getter;
 
-// Updated to support modern 1.17 protocol
 public class CompensatedInventory extends CultProcessor implements CheckListener {
-    // "Temporarily" public for debugging
     public Inventory inventory;
-    // "Temporarily" public for debugging
     public AbstractContainerMenu menu;
     // Mojang uses player inventory slot 40 as the SWAP button for offhand clicks.
     // Cult's compensated storage keeps the protocol offhand slot at 45.
@@ -76,7 +83,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         super(playerData);
 
         InventoryStorage storage =
-                new ac.cult.cultac.utils.lists.CorrectingPlayerInventoryStorage(playerData, Inventory.STORAGE_SIZE);
+                new CorrectingPlayerInventoryStorage(playerData, Inventory.STORAGE_SIZE);
         inventory = new Inventory(playerData, storage);
 
         menu = inventory;
@@ -148,10 +155,11 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
     }
 
     /** A slot value the server itself sent, as opposed to a click claim it accepted silently. */
-    private void observeSentServerSlot(boolean container, int index, Slot slot, SimItemStack item) {
+    private void observeSentServerSlot(
+            PacketSendEvent<?> event, boolean container, int index, Slot slot, SimItemStack item) {
         observeServerSlot(container, index, slot, item);
         if (slot != null && slot.isBackedBy(inventory.getInventoryStorage()))
-            player.itemUseBurst.serverSlotSent(slot.getContainerSlot(), item);
+            player.itemUseBurst.serverSlotSent(slot.getContainerSlot(), item, event);
     }
 
     private SimItemStack serverMenuSlot(boolean container, int index, Slot slot) {
@@ -161,7 +169,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
     }
 
     @Override
-    public void onReload(ac.grim.grimac.api.config.ConfigManager config) {
+    public void onReload(ConfigManager config) {
         maxClicksPerTick = config.getIntElse("max-clicks-per-tick", 3);
     }
 
@@ -176,7 +184,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         boolean container = click.windowId() != 0;
         AbstractContainerMenu target = container ? observedMenu : inventory;
         int stateId = container ? serverView.containerStateId() : serverView.playerStateId();
-        var touched = new java.util.LinkedHashSet<>(click.changedSlots().keySet());
+        var touched = new LinkedHashSet<>(click.changedSlots().keySet());
         if (click.slot() >= 0) touched.add(click.slot());
         List<InventoryPackets.Slot> slots = new ArrayList<>();
         for (int index : touched) {
@@ -222,15 +230,17 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
 
     /**
      * ServerGamePacketListenerImpl#handleContainerClick returns without clicking or correcting anything when the
-     * slot fails AbstractContainerMenu#isValidSlotIndex for the server's open menu.
+     * slot fails AbstractContainerMenu#isValidSlotIndex for the server's open menu, and CraftBukkit also when it is
+     * below -1 and not outside the window. The vanilla client sends only a menu slot, -1 or -999.
      */
     private boolean serverIgnoresClickedSlot(InventoryClick click) {
         if (click.windowId() != observedWindowId) return false;
         int slot = click.slot();
+        if (slot == -1 || slot == -999) return false;
         int slots = click.windowId() == 0
                 ? inventory.getSlots().size()
                 : observedMenuTypeSlots > 0 ? observedMenuTypeSlots : observedMenu.getSlots().size();
-        return slot != -1 && slot != -999 && slot >= slots;
+        return slot < 0 || slot >= slots;
     }
 
     private void deferServerInventoryTask(PacketSendEvent<?> event, Runnable task) {
@@ -260,7 +270,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         menu.setCarried(stack == null ? SimItemStack.EMPTY : stack);
     }
 
-    public void applyBedrockSlots(int windowId, java.util.Map<Integer, SimItemStack> changed) {
+    public void applyBedrockSlots(int windowId, Map<Integer, SimItemStack> changed) {
         if (windowId != 0 && windowId != openWindowID) return;
         var target = windowId == 0 ? inventory : menu;
         changed.forEach((index, item) -> {
@@ -278,8 +288,10 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
             // The flush bundle's ping is handled in the same ClientPacketListener#handleBundlePacket task as
             // the update, before the client can emit another tick or inventory click.
             int proof = player.appendFlushProofTransaction(event);
-            if (proof > 0) player.latencyUtils.addRealTimeTask(proof, task);
-            else task.run();
+            if (proof > 0) {
+                player.latencyUtils.addRealTimeTask(proof, task);
+                player.checkManager.getFairReach().handleHandChange();
+            } else task.run();
             return;
         }
 
@@ -413,7 +425,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
                 allowance == null ? 0 : allowance.amount());
     }
 
-    private static List<ac.cult.cultac.utils.inventory.InventoryItem> inventoryValues(List<SimItemStack> slots) {
+    private static List<InventoryItem> inventoryValues(List<SimItemStack> slots) {
         return slots.stream().map(ItemUtil::inventoryValue).toList();
     }
 
@@ -459,18 +471,29 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
             InventoryClick click,
             List<SimItemStack> beforeSlots,
             SimItemStack beforeCarried,
-            java.util.function.BiPredicate<Integer, SimItemStack> matches) {
+            BiPredicate<Integer, SimItemStack> matches) {
         List<SimItemStack> afterSlots = new ArrayList<>(beforeSlots);
         SimItemStack clickedSource = click.slot() >= 0 && click.slot() < beforeSlots.size()
                 ? beforeSlots.get(click.slot())
                 : SimItemStack.EMPTY;
+        int swapStorageSlot = swapStorageSlot(click);
+        int swapMenuSlot = swapStorageSlot < 0 ? -1 : menuSlotOf(swapStorageSlot);
         for (Map.Entry<Integer, SimItemStack> entry : click.changedSlots().entrySet()) {
             int slot = entry.getKey();
             if (slot < 0 || slot >= afterSlots.size()) {
                 return null;
             }
+            // AbstractContainerMenu#doClick's SWAP moves the button's Inventory item into the clicked slot and the
+            // clicked slot's item into the button's; the swapped stack is the claim's first source.
+            SimItemStack swapped = SimItemStack.EMPTY;
+            if (swapStorageSlot >= 0 && slot == click.slot()) {
+                swapped = inventory.getInventoryStorage().getItem(swapStorageSlot);
+            } else if (swapMenuSlot >= 0 && slot == swapMenuSlot) {
+                swapped = clickedSource;
+            }
             SimItemStack resolved = resolveClaimedStack(
                     entry.getValue(),
+                    swapped,
                     beforeSlots.get(slot),
                     beforeSlots,
                     clickedSource,
@@ -482,16 +505,35 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         return afterSlots;
     }
 
+    /** The Inventory slot a SWAP click's button names: a hotbar slot, or the offhand for button 40. */
+    private static int swapStorageSlot(InventoryClick click) {
+        if (click.clickType() != WindowClickType.SWAP || click.slot() < 0) return -1;
+        int button = click.button();
+        if (button == NMS_OFFHAND_SWAP_BUTTON) return Inventory.SLOT_OFFHAND;
+        return button >= 0 && button < 9 ? Inventory.HOTBAR_OFFSET + button : -1;
+    }
+
+    /** The open menu's slot backed by {@code storageSlot} of the player's Inventory, or -1 if it exposes none. */
+    private int menuSlotOf(int storageSlot) {
+        List<Slot> slots = menu.getSlots();
+        for (int index = 0; index < slots.size(); index++) {
+            Slot slot = slots.get(index);
+            if (slot.isBackedBy(inventory.getInventoryStorage()) && slot.getContainerSlot() == storageSlot) return index;
+        }
+        return -1;
+    }
+
     private SimItemStack resolveAfterCarried(
             InventoryClick click,
             List<SimItemStack> beforeSlots,
             SimItemStack beforeCarried,
-            java.util.function.BiPredicate<Integer, SimItemStack> matches) {
+            BiPredicate<Integer, SimItemStack> matches) {
         SimItemStack clickedSource = click.slot() >= 0 && click.slot() < beforeSlots.size()
                 ? beforeSlots.get(click.slot())
                 : SimItemStack.EMPTY;
         return resolveClaimedStack(
                 click.carriedItem(),
+                SimItemStack.EMPTY,
                 beforeCarried,
                 beforeSlots,
                 clickedSource,
@@ -501,16 +543,17 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
 
     private SimItemStack resolveClaimedStack(
             SimItemStack claim,
+            SimItemStack swapped,
             SimItemStack previous,
             List<SimItemStack> beforeSlots,
             SimItemStack primarySource,
             SimItemStack secondarySource,
-            java.util.function.Predicate<SimItemStack> matches) {
+            Predicate<SimItemStack> matches) {
         if (claim == null || claim.isEmpty()) {
             return SimItemStack.EMPTY;
         }
 
-        for (SimItemStack candidate : new SimItemStack[] {previous, primarySource, secondarySource}) {
+        for (SimItemStack candidate : new SimItemStack[] {swapped, previous, primarySource, secondarySource}) {
             SimItemStack resolved = copyWithAmountIfMaterialMatches(candidate, claim.getItem(), claim.getCount());
             if (!resolved.isEmpty() && matches.test(resolved)) {
                 return resolved;
@@ -545,7 +588,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         } else {
             ignoredByServer = serverIgnoresClickedSlot(packet);
             if (ignoredByServer) event.setCancelled(true);
-            int currentTick = ac.cult.cultac.CultAPI.INSTANCE.getTickManager().currentTick;
+            int currentTick = CultAPI.INSTANCE.getTickManager().currentTick;
             if (lastClickServerTick != currentTick) {
                 clicksThisServerTick = 0;
                 lastClickServerTick = currentTick;
@@ -714,7 +757,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         SimItemStack carried = carriedBefore.copy();
 
         if (hasBundleContents(carried)) {
-            var mutable = new ac.cult.blocksim.engine.MutableBundleContents(
+            var mutable = new MutableBundleContents(
                     carried.components().bundle(), ItemUtil.modelItems());
             if (primary && !clicked.isEmpty()) {
                 mutable.tryInsert(clicked);
@@ -722,7 +765,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
                 return new BundleClickResult(clicked, carried);
             }
             if (!primary && clicked.isEmpty()) {
-                ac.cult.blocksim.engine.SimItemStack removed = mutable.removeOne();
+                SimItemStack removed = mutable.removeOne();
                 if (removed == null) {
                     carried.bundleContents(mutable.toImmutable());
                     return new BundleClickResult(SimItemStack.EMPTY, carried);
@@ -739,7 +782,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         }
 
         if (hasBundleContents(clicked)) {
-            var mutable = new ac.cult.blocksim.engine.MutableBundleContents(
+            var mutable = new MutableBundleContents(
                     clicked.components().bundle(), ItemUtil.modelItems());
             if (primary && !carried.isEmpty()) {
                 mutable.tryInsert(carried);
@@ -747,7 +790,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
                 return new BundleClickResult(clicked, carried);
             }
             if (!primary && carried.isEmpty()) {
-                ac.cult.blocksim.engine.SimItemStack removed = mutable.removeOne();
+                SimItemStack removed = mutable.removeOne();
                 if (removed != null) {
                     carried = removed;
                 }
@@ -773,7 +816,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         return hasBundleContents(stack);
     }
 
-    private static boolean hasBundleContents(ac.cult.blocksim.engine.SimItemStack stack) {
+    private static boolean hasBundleContents(SimItemStack stack) {
         return stack != null && !stack.isEmpty() && stack.components().has("minecraft:bundle_contents");
     }
 
@@ -933,6 +976,22 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         return hand == Hand.MAIN_HAND ? inventory.selected + Inventory.HOTBAR_OFFSET : Inventory.SLOT_OFFHAND;
     }
 
+    /**
+     * The player storage slots MultiPlayerGameMode#interact can change on the client: Player#interactOn changes the
+     * hand, and ItemUtils#createFilledResult or Allay#mobInteract hands over one item, which Inventory#add puts in the
+     * first empty slot. A spectator changes nothing.
+     */
+    public List<Integer> interactionSlots(Hand hand) {
+        if (player.gamemode == GameMode.SPECTATOR) return List.of();
+        int handSlot = handStorageSlot(hand);
+        SimItemStack held = getHandItem(hand);
+        boolean handsOver = held == null || held.isEmpty()
+                ? hand == Hand.MAIN_HAND
+                : held.getCount() > 1 || player.gamemode == GameMode.CREATIVE;
+        int free = handsOver ? inventory.getFreeSlot() : -1;
+        return free < 0 || free == handSlot ? List.of(handSlot) : List.of(handSlot, free);
+    }
+
     public void applyClientSideUseItemOnResult(Hand hand, SimItemStack handAfter, List<SimItemStack> addedItems) {
         SimItemStack before = getHandItem(hand);
         if (!sameStack(before, handAfter)) {
@@ -1033,9 +1092,9 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
 
     @CultPacketHandler
     public void onContainerClose(
-            PacketReceiveEvent<ac.cult.cultac.protocol.packet.serverbound.ServerboundContainerClose> event,
+            PacketReceiveEvent<ServerboundContainerClose> event,
             CultPlayer player,
-            ac.cult.cultac.protocol.packet.serverbound.ServerboundContainerClose packet) {
+            ServerboundContainerClose packet) {
         if (!event.isCancelled()) {
             // The server's container closes when it handles this packet.
             observedWindowId = 0;
@@ -1095,7 +1154,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
             return;
         }
 
-        var mutable = new ac.cult.blocksim.engine.MutableBundleContents(
+        var mutable = new MutableBundleContents(
                 item.components().bundle(), ItemUtil.modelItems());
         mutable.toggleSelectedItem(selectedItemIndex);
         item.bundleContents(mutable.toImmutable());
@@ -1268,9 +1327,9 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
 
     @CultPacketHandler
     public void onContainerClose(
-            PacketSendEvent<ac.cult.cultac.protocol.packet.clientbound.ClientboundContainerClose> event,
+            PacketSendEvent<ClientboundContainerClose> event,
             CultPlayer player,
-            ac.cult.cultac.protocol.packet.clientbound.ClientboundContainerClose packet) {
+            ClientboundContainerClose packet) {
         observedWindowId = 0;
         observedMenu = inventory;
         observedMenuTypeSlots = 0;
@@ -1293,7 +1352,8 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         AbstractContainerMenu contentMenu = items.windowId() == 0 ? inventory : menuFromContentSlots(slots.size());
         if (items.windowId() == 0) {
             serverView.playerStateId(items.stateId());
-            for (int i = 0; i < slots.size(); i++) observeSentServerSlot(false, i, inventory.getSlot(i), slots.get(i));
+            for (int i = 0; i < slots.size(); i++)
+                observeSentServerSlot(event, false, i, inventory.getSlot(i), slots.get(i));
             if (observedWindowId == 0) serverView.carried(items.carriedItem());
         } else if (items.windowId() == observedWindowId) {
             if (observedMenu.getSlots().size() != slots.size()) {
@@ -1302,7 +1362,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
             }
             serverView.containerStateId(items.stateId());
             for (int i = 0; i < slots.size(); i++)
-                observeSentServerSlot(true, i, observedMenu.getSlot(i), slots.get(i));
+                observeSentServerSlot(event, true, i, observedMenu.getSlot(i), slots.get(i));
             serverView.carried(items.carriedItem());
         }
 
@@ -1348,7 +1408,7 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
         int storageSlot = directPlayerInventorySlotToStorageSlot(packet.slot());
         if (storageSlot != -1) {
             serverView.playerSlot(storageSlot, packet.item());
-            player.itemUseBurst.serverSlotSent(storageSlot, packet.item());
+            player.itemUseBurst.serverSlotSent(storageSlot, packet.item(), event);
             deferServerInventoryTask(event, () -> {
                 inventory.getInventoryStorage().setItem(storageSlot, packet.item());
                 player.attackStrength.confirmHotbarSlot(storageSlot - Inventory.HOTBAR_OFFSET);
@@ -1387,10 +1447,10 @@ public class CompensatedInventory extends CultProcessor implements CheckListener
             PacketSendEvent<InventoryPackets.Slot> event, CultPlayer player, InventoryPackets.Slot slotData) {
         if (slotData.windowId() == 0) {
             serverView.playerStateId(slotData.stateId());
-            observeSentServerSlot(false, slotData.slot(), inventory.getSlot(slotData.slot()), slotData.item());
+            observeSentServerSlot(event, false, slotData.slot(), inventory.getSlot(slotData.slot()), slotData.item());
         } else if (slotData.windowId() == observedWindowId) {
             serverView.containerStateId(slotData.stateId());
-            observeSentServerSlot(true, slotData.slot(), observedMenu.getSlot(slotData.slot()), slotData.item());
+            observeSentServerSlot(event, true, slotData.slot(), observedMenu.getSlot(slotData.slot()), slotData.item());
         }
         Runnable task = () -> {
             if (!isApplicableContainerMirror(slotData.windowId())) {

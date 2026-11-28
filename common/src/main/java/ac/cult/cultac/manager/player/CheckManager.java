@@ -44,13 +44,11 @@ import ac.cult.cultac.checks.impl.misc.BrandSpoofB;
 import ac.cult.cultac.checks.impl.misc.ClientBrand;
 import ac.cult.cultac.checks.impl.misc.GhostBlockMitigation;
 import ac.cult.cultac.checks.impl.misc.SkinBlinker;
-import ac.cult.cultac.checks.impl.movement.EntityControl;
 import ac.cult.cultac.checks.impl.movement.GhostFriction;
 import ac.cult.cultac.checks.impl.movement.SetbackBlocker;
 import ac.cult.cultac.checks.impl.movement.VehiclePredictionRunner;
 import ac.cult.cultac.checks.impl.movement.timer.DumbTimer;
 import ac.cult.cultac.checks.impl.movement.timer.ItemUseBurst;
-import ac.cult.cultac.checks.impl.movement.timer.NegativeTimerCheck;
 import ac.cult.cultac.checks.impl.movement.timer.TickTimer;
 import ac.cult.cultac.checks.impl.movement.timer.TimerCheck;
 import ac.cult.cultac.checks.impl.movement.timer.VehicleTimer;
@@ -75,14 +73,15 @@ import ac.cult.cultac.checks.impl.prediction.runner.SimulationProcessor;
 import ac.cult.cultac.checks.impl.scaffolding.*;
 import ac.cult.cultac.checks.impl.sprint.*;
 import ac.cult.cultac.checks.impl.vehicle.*;
-import ac.cult.cultac.checks.impl.visibility.AttackMobVisibility;
+import ac.cult.cultac.checks.impl.visibility.AttackEntityVisibility;
 import ac.cult.cultac.checks.impl.visibility.AttackPlayerVisibility;
-import ac.cult.cultac.checks.impl.visibility.BedrockAttackMobVisibility;
+import ac.cult.cultac.checks.impl.visibility.BedrockAttackEntityVisibility;
 import ac.cult.cultac.checks.impl.visibility.BedrockAttackPlayerVisibility;
 import ac.cult.cultac.checks.impl.visibility.BedrockBreakVisibility;
 import ac.cult.cultac.checks.impl.visibility.BedrockPlaceVisibility;
 import ac.cult.cultac.checks.impl.visibility.BreakVisibility;
 import ac.cult.cultac.checks.impl.visibility.InteractEntityVisibility;
+import ac.cult.cultac.checks.impl.visibility.InteractPlayerVisibility;
 import ac.cult.cultac.checks.impl.visibility.PlaceVisibility;
 import ac.cult.cultac.checks.type.*;
 import ac.cult.cultac.events.packets.*;
@@ -101,6 +100,7 @@ import ac.cult.cultac.protocol.ConnectionPhase;
 import ac.cult.cultac.protocol.PacketDirection;
 import ac.cult.cultac.protocol.PacketType;
 import ac.cult.cultac.protocol.PacketTypeTable;
+import ac.cult.cultac.protocol.packet.ServerboundPackets;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundPacket;
 import ac.cult.cultac.protocol.value.BlockPos;
 import ac.cult.cultac.utils.anticheat.LogUtil;
@@ -115,7 +115,6 @@ import ac.cult.cultac.utils.latency.CompensatedInventory;
 import ac.cult.cultac.utils.latency.KeepAliveProcessor;
 import ac.cult.cultac.utils.lists.EvictingQueue;
 import ac.cult.cultac.utils.math.Vec3;
-import ac.cult.cultac.utils.nmsutil.BoundingBoxSize;
 import ac.cult.cultac.utils.nmsutil.ClientBlockProperties;
 import ac.cult.cultac.utils.visibility.ClientVisibilityProcessor;
 import com.google.common.collect.ClassToInstanceMap;
@@ -201,6 +200,7 @@ public class CheckManager {
 
     private PacketTypeTable<PacketReceiveRoute<Object>> earlyReceiveRoutes = PacketTypeTable.empty();
     private final List<DecodedPacketReceiveListener> decodedReceiveListeners = new ArrayList<>();
+    private final List<CameraDetachListener> cameraDetachListeners = new ArrayList<>();
     private final List<PacketReceiveHandler<ServerboundPacket>> nonAsyncReceiveHandlers = new ArrayList<>();
     private PacketTypeTable<PacketReceiveRoute<Object>> prePredictionReceiveRoutes = PacketTypeTable.empty();
     private PacketTypeTable<PacketReceiveRoute<Object>> receiveRoutes = PacketTypeTable.empty();
@@ -277,7 +277,11 @@ public class CheckManager {
             if (overridesPredictionComplete(check)) predictions.add(check);
         }
         predictionListeners = predictions.toArray(PostPredictionListener[]::new);
-        pseudoListeners = pseudoCheck.values().toArray(PostPredictionListener[]::new);
+        List<PostPredictionListener> pseudos = new ArrayList<>();
+        for (PostPredictionListener check : pseudoCheck.values()) {
+            if (overridesPredictionComplete(check)) pseudos.add(check);
+        }
+        pseudoListeners = pseudos.toArray(PostPredictionListener[]::new);
 
         for (CheckListener listener : allCheckListeners.values()) {
             if (listener instanceof BlockBreakListener) {
@@ -333,14 +337,15 @@ public class CheckManager {
                 new PlaceVisibility(player, visibility),
                 new BreakVisibility(player, visibility),
                 new AttackPlayerVisibility(player, visibility),
-                new AttackMobVisibility(player, visibility),
+                new AttackEntityVisibility(player, visibility),
                 new InteractEntityVisibility(player, visibility),
+                new InteractPlayerVisibility(player, visibility),
                 new PlayerHitboxes(player),
                 new EntityHitboxes(player),
                 new BedrockPlayerHitboxes(player),
                 new BedrockEntityHitboxes(player),
                 new BedrockAttackPlayerVisibility(player),
-                new BedrockAttackMobVisibility(player),
+                new BedrockAttackEntityVisibility(player),
                 new BedrockPlaceVisibility(player),
                 new BedrockBreakVisibility(player),
                 new FairReach(player, visibility),
@@ -381,9 +386,7 @@ public class CheckManager {
                 new BadPacketsP(player),
                 new BadPacketsQ(player),
                 new BadPacketsR(player),
-                new BadPacketsS(player),
                 new BadPacketsT(player),
-                new BadPacketsU(player),
                 new BadPacketsV(player),
                 new BadPacketsW(player),
                 new BadPacketsY(player),
@@ -397,7 +400,7 @@ public class CheckManager {
                 new PacketOrderF(player),
                 new PacketOrderG(player),
                 new PacketOrderH(player),
-                new PacketOrderJ(player),
+                new PacketOrderJ(player, visibility),
                 new PacketOrderK(player),
                 new PacketOrderL(player),
                 new PacketOrderM(player),
@@ -423,8 +426,6 @@ public class CheckManager {
                 new MultiInteractA(player),
                 new MultiInteractB(player),
                 player.openWindow,
-                new VehicleA(player),
-                new VehicleB(player),
                 new VehicleGround(player),
                 new VehicleD(player),
                 new VehicleE(player),
@@ -435,7 +436,6 @@ public class CheckManager {
                 new FastBreak(player),
                 new NoSwingBreak(player),
                 new FarBreak(player, visibility),
-                new InvalidBreak(player),
                 new PositionBreakA(player, visibility),
                 new PositionBreakB(player),
                 new MultiBreak(player),
@@ -490,10 +490,8 @@ public class CheckManager {
                 player.itemUseBurst,
                 new Phase(player),
                 new PostCheck(player),
-                new NegativeTimerCheck(player),
                 new OffsetHandler(player),
                 new DebugHandler(player),
-                new EntityControl(player), // registered listener is currently a no-op
                 new SetbackTeleportUtil(player), // setback state depends on current friction
                 player.knockbackHandler,
                 player.explosionHandler,
@@ -512,7 +510,8 @@ public class CheckManager {
                 new SprintF(player),
                 new SprintG(player),
                 new SprintH(player),
-                new ac.cult.cultac.checks.impl.prediction.pipeline.java.JavaAutoJump(player),
+                new SprintI(player),
+                new JavaAutoJump(player),
                 new ElytraA(player),
                 new ElytraB(player),
                 new ElytraC(player),
@@ -530,7 +529,6 @@ public class CheckManager {
         return listenerMap(List.<BlockPlaceCheck>of(
                 new BadPacketsH(player),
                 new InvalidPlaceA(player),
-                new InvalidPlaceB(player),
                 new AirLiquidPlace(player),
                 new MultiPlace(player),
                 new MultiActionsF(player),
@@ -630,10 +628,10 @@ public class CheckManager {
         var packetOrder = packetChecks.getInstance(PacketOrderO.class);
         registerNonAsyncReceive(packetOrder, packetOrder::onNonAsyncPacket);
         registerDecodedReceive(packetChecks.get(MultiActionsS.class));
-        registerDecodedReceive(packetChecks.get(BadPacketsJ.class));
+        registerCameraDetach(packetChecks.get(BadPacketsJ.class));
         registerDecodedReceive(packetChecks.get(PacketOrderProcessor.class));
-        registerDecodedReceive(postPredictionCheck.get(BadPacketsX.class));
-        registerDecodedReceive(postPredictionCheck.get(ElytraC.class));
+        registerCameraDetach(postPredictionCheck.get(BadPacketsX.class));
+        registerCameraDetach(postPredictionCheck.get(ElytraC.class));
 
         registerPreReceive(registrations, prePredictionChecks.get(TimerCheck.class));
         registerPreReceive(registrations, prePredictionChecks.get(TickTimer.class));
@@ -648,8 +646,9 @@ public class CheckManager {
         registerEarlyReceive(registrations, packetChecks.get(PlaceVisibility.class));
         registerEarlyReceive(registrations, packetChecks.get(BreakVisibility.class));
         registerEarlyReceive(registrations, packetChecks.get(AttackPlayerVisibility.class));
-        registerEarlyReceive(registrations, packetChecks.get(AttackMobVisibility.class));
+        registerEarlyReceive(registrations, packetChecks.get(AttackEntityVisibility.class));
         registerEarlyReceive(registrations, packetChecks.get(InteractEntityVisibility.class));
+        registerEarlyReceive(registrations, packetChecks.get(InteractPlayerVisibility.class));
 
         registerReceive(registrations, packetChecks.get(SimulationProcessor.class));
         registerReceive(registrations, packetChecks.get(ActionManager.class));
@@ -678,13 +677,11 @@ public class CheckManager {
         registerReceive(registrations, packetChecks.get(BadPacketsQ.class));
         registerReceive(registrations, packetChecks.get(BadPacketsR.class));
         registerReceive(registrations, packetChecks.get(BadPacketsT.class));
-        registerReceive(registrations, packetChecks.get(BadPacketsU.class));
         registerReceive(registrations, packetChecks.get(BadPacketsV.class));
         registerReceive(registrations, blockPlaceCheck.get(BadPacketsH.class));
         registerReceive(registrations, packetChecks.get(PacketOrderProcessor.class));
         registerReceive(registrations, packetChecks.get(MultiActionsC.class));
         registerReceive(registrations, packetChecks.get(MultiActionsD.class));
-        registerReceive(registrations, packetChecks.get(VehicleA.class));
         registerReceive(registrations, packetChecks.get(VehicleD.class));
         registerReceive(registrations, packetChecks.get(VehicleE.class));
         registerReceive(registrations, packetChecks.get(VehicleF.class));
@@ -720,11 +717,12 @@ public class CheckManager {
         registerTickEnd(postPredictionCheck.get(SprintH.class));
         registerTickEnd(rotationCheck.get(MultiActionsO.class));
         registerTickEnd(packetChecks.get(BadPacketsJ.class));
+        registerTickEnd(blockPlaceCheck.get(RotationPlace.class));
+        registerTickEnd(packetChecks.get(RotationBreak.class));
         registerTickEnd(player.openWindow);
 
         registerReceive(registrations, postPredictionCheck.get(Phase.class));
         registerReceive(registrations, postPredictionCheck.get(PostCheck.class));
-        registerReceive(registrations, postPredictionCheck.get(NegativeTimerCheck.class));
         // AimDuplicateLook (rotation listener) declares no packet handlers; registering it for
         // receive dispatch would throw in registerReceive at CheckManager construction.
 
@@ -812,6 +810,16 @@ public class CheckManager {
                     listener.getClass().getName() + " is not a decoded packet receive listener");
         }
         decodedReceiveListeners.add(decodedListener);
+    }
+
+    private void registerCameraDetach(CheckListener listener) {
+        if (listener == null || !shouldRegister(listener)) {
+            return;
+        }
+        if (!(listener instanceof CameraDetachListener cameraListener)) {
+            throw new IllegalStateException(listener.getClass().getName() + " is not a camera detach listener");
+        }
+        cameraDetachListeners.add(cameraListener);
     }
 
     private void registerReceive(PacketRegistrations registrations, CheckListener listener) {
@@ -1042,7 +1050,7 @@ public class CheckManager {
 
         dispatchNonAsyncReceive(packet);
 
-        if (packet.getPacketType() == ac.cult.cultac.protocol.packet.ServerboundPackets.CLIENT_TICK_END) {
+        if (packet.getPacketType() == ServerboundPackets.CLIENT_TICK_END) {
             // MCP-Reborn Minecraft#tick sends ServerboundClientTickEndPacket only
             // after ClientLevel#tickEntities and Level#tickBlockEntities have
             // both finished. Tick-end handlers that simulate the completed client
@@ -1075,6 +1083,13 @@ public class CheckManager {
             if (!bedrock || dispatchesOnBedrock(listener)) {
                 listener.onDecodedPacketReceive(event);
             }
+        }
+        // No decoded observer writes camera state.
+        for (int i = 0, n = cameraDetachListeners.size(); i < n; i++) {
+            CameraDetachListener listener = cameraDetachListeners.get(i);
+            if (bedrock && !dispatchesOnBedrock(listener)) continue;
+            if (player.cameraEntity.isSelf()) break;
+            listener.onCameraDetached();
         }
     }
 
@@ -1124,14 +1139,6 @@ public class CheckManager {
                 player.x = claimed.x;
                 player.y = claimed.y;
                 player.z = claimed.z;
-
-                if (player.inVehicle()) {
-                    Vec3 posFromVehicle = BoundingBoxSize.getRidingOffsetFromVehicle(
-                            player.compensatedEntities.getSelf().getRiding(), player);
-                    player.x = posFromVehicle.x;
-                    player.y = posFromVehicle.y;
-                    player.z = posFromVehicle.z;
-                }
 
                 for (CheckListener check : postFlyingBlockBreakListeners) {
                     if (!shouldDispatch(check)) {
