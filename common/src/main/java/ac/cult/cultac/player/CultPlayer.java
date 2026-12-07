@@ -240,6 +240,11 @@ public class CultPlayer implements GrimUser {
     public int riptideSpinAttackTicks;
     /** Whether the client is certainly in a riptide spin attack. */
     public boolean riptideSpinCertain;
+    /**
+     * Whether this LocalPlayer's autoSpinAttackDmg is positive: only Player#startAutoSpinAttack sets it, to 8, and
+     * nothing clears it client-side.
+     */
+    public boolean riptideSpinDamage;
 
     private @MonotonicNonNull PacketTracker packetTracker;
     public final @NotNull PacketOrderProcessor packetOrderProcessor = new PacketOrderProcessor(this);
@@ -1413,7 +1418,19 @@ public class CultPlayer implements GrimUser {
         SimpleCollisionBox box = GetBoundingBox.getBoundingBoxFromPosAndSize(
                         fitBox, x, y, z, newPose.width * getScale(), newPose.height * getScale())
                 .expand(-1.0E-7D);
-        return Collisions.isEmpty(this, box, y) && hasNoEntityCollision(box, new Vec3(x, y, z));
+        return Collisions.isEmpty(this, box, y)
+                && hasNoEntityCollision(box, new Vec3(x, y, z))
+                && !outsideBorderCollides(box, x, z);
+    }
+
+    /**
+     * The border's shape outside its box for a fit query from just past the edge, which Collisions#isEmpty reads only
+     * from inside. CollisionGetter#noCollision tests it for Java clients from 1.21.11.
+     */
+    private boolean outsideBorderCollides(SimpleCollisionBox box, double x, double z) {
+        return !isBedrockMovement()
+                && getClientVersion().isNewerThanOrEquals(ClientVersion.V_1_21_11)
+                && checkManager.getWorldBorder().collides(x, z, box);
     }
 
     /**
@@ -1681,6 +1698,9 @@ public class CultPlayer implements GrimUser {
     public void onReload() {
         ConfigManager config = CultAPI.INSTANCE.getConfigManager().getConfig();
         spamThreshold = config.getIntElse("packet-spam-threshold", 100);
+        blockActionReconciler.serverUseThreshold(
+                config.getIntElse("incoming-packet-threshold", 300),
+                config.getBooleanElse("enforce-incoming-packet-threshold", false));
         spoofHealth = config.getBooleanElse("cult.networking.spoof-health", false);
     }
 

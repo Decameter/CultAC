@@ -403,6 +403,11 @@ public class CompensatedEntities {
         if (serverRoot != null && serverRoot != selfRoot) positionTree(serverRoot, keptSeats);
     }
 
+    /** Updates the riders below {@code vehicle} only; {@code vehicle} and every rider outside it keep their seats. */
+    public void updatePassengerPositionsBelow(PacketEntity vehicle, List<PacketEntity> keptSeats) {
+        positionTree(vehicle, keptSeats);
+    }
+
     private void positionTree(PacketEntity root, List<PacketEntity> keptSeats) {
         for (PacketEntity passenger : root.passengers) {
             tickPassenger(root, passenger, keptSeats);
@@ -483,6 +488,15 @@ public class CompensatedEntities {
         }
         if (seat != null) rider.settleAtSeat(player, seat);
         else rider.markPositionInexact();
+    }
+
+    /**
+     * Before a rider leaves its vehicle by a passenger list that omits it: anchors it where Entity#stopRiding leaves it
+     * on the client, the seat it holds now. Call it before any rider of the same change leaves.
+     */
+    public void settleDroppedRider(PacketEntity rider) {
+        if (isUntrackedRider(rider)) settleIfUntrackedRider(rider);
+        else if (!player.isBedrockMovement() && rider != playerEntity) rider.settleAtCommittedSeat(player);
     }
 
     /**
@@ -1448,6 +1462,7 @@ public class CompensatedEntities {
         if (PacketEntityHurtingProjectile.isHurtingProjectile(entityType)) {
             return new PacketEntityHurtingProjectile(player, entityID, entityType, position, data);
         }
+        if (entityType == EntityTypeIds.SHULKER_BULLET) return new PacketEntityShulkerBullet(player, entityID, position);
         if (entityType == EntityTypeIds.RAVAGER) return new PacketEntityRavager(player, entityID, entityType, position);
         if (entityType == EntityTypeIds.FALLING_BLOCK) {
             return new PacketEntityFallingBlock(player, entityID, position);

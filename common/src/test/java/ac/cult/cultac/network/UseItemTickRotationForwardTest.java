@@ -112,21 +112,6 @@ class UseItemTickRotationForwardTest {
     }
 
     @Test
-    void aUseAtARotationTheTickDoesNotSendIsTheOnlyPacketOfItsTickThatDoesNotReachTheServer() throws Exception {
-        try (var f = new JavaTickFixture()) {
-            var t = new Ticks(f);
-            t.start();
-
-            t.carry(1);
-            t.use(1, YAW, 90);
-            t.carry(2);
-            t.tickEnd();
-            assertEquals(List.of("set_carried_item", "set_carried_item", "client_tick_end"), t.forwarded());
-            assertEquals(1, t.check.getViolations());
-        }
-    }
-
-    @Test
     void aTickEndTheTimerRejectsStillJudgesTheUsesOfItsTick() throws Exception {
         try (var f = new JavaTickFixture()) {
             var t = new Ticks(f);
@@ -314,6 +299,24 @@ class UseItemTickRotationForwardTest {
             assertEquals(1, use.refCnt(), "the use is not held");
             f.fixture.channel.close();
             assertEquals(0, use.refCnt());
+        }
+    }
+
+    @Test
+    void aCheckThatStopsRunningLetsTheUseItHoldsReachTheServer() throws Exception {
+        try (var f = new JavaTickFixture()) {
+            var t = new Ticks(f);
+            t.start();
+
+            t.use(1, YAW, 90);
+            assertEquals(List.of(), t.forwarded(), "the use went to the server before its tick's rotation");
+            t.check.hold(false, true);
+            t.carry(1);
+            assertEquals(List.of("use_item 1", "set_carried_item"), t.forwarded());
+            t.use(2, YAW, 90);
+            t.tickEnd();
+            assertEquals(List.of("use_item 2", "client_tick_end"), t.forwarded());
+            assertEquals(0, t.check.getViolations());
         }
     }
 

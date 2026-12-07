@@ -195,6 +195,7 @@ public class PacketEntity {
                 copy ? newPacketLocation.copy() : newPacketLocation,
                 blockEntityState,
                 blockEntityPhysicalBox == null ? null : copy ? blockEntityPhysicalBox.copy() : blockEntityPhysicalBox,
+                passengerPhysicalBox == null ? null : copy ? passengerPhysicalBox.copy() : passengerPhysicalBox,
                 clientPhysicalPosition,
                 desyncClientPos,
                 deltaMovement,
@@ -210,6 +211,7 @@ public class PacketEntity {
         newPacketLocation = state.location();
         blockEntityState = state.pass();
         blockEntityPhysicalBox = state.physicalBox();
+        passengerPhysicalBox = state.seatBox();
         clientPhysicalPosition = state.physicalPosition();
         desyncClientPos = state.codecPosition();
         deltaMovement = state.velocity();
@@ -256,6 +258,7 @@ public class PacketEntity {
     private boolean settledFlag;
     private @Nullable Vec3 settledPhysicalPosition;
     private @Nullable ReachInterpolationData spareInterpolation;
+    private @Nullable ReachInterpolationData spareFinishedInterpolation;
     private @Nullable SimpleCollisionBox interpolationStart;
     // Interpolation bounds of the snapshots holding the New/Old stamps (0 for none); either snapshot invalidates
     // them on change or owner change.
@@ -1076,6 +1079,7 @@ public class PacketEntity {
 
     void setRiderReplayPosition(SimpleCollisionBox box) {
         blockEntityPhysicalBox = null;
+        passengerPhysicalBox = null;
         clientPhysicalPosition = positionFromCollisionBox(box);
         clientPhysicalPositionExact = true;
     }
@@ -1188,7 +1192,10 @@ public class PacketEntity {
         recycleInterpolation(dropped);
     }
 
-    /** Keeps a snapshot that no field references any more for {@link #nextInterpolation} to restart. */
+    /**
+     * Keeps a snapshot that no field references any more for {@link #nextInterpolation} or, when finished,
+     * {@link #nextFinishedInterpolation} to restart.
+     */
     private void recycleInterpolation(@Nullable ReachInterpolationData dropped) {
         // A rider's detached interpolation retains snapshots outside the ordinary interpolation fields.
         if (riderInterpolation != null) return;
@@ -1198,7 +1205,22 @@ public class PacketEntity {
             settledInterpolation = null;
             settledFlag = false;
         }
-        spareInterpolation = dropped;
+        if (dropped.isFinished()) spareFinishedInterpolation = dropped;
+        else spareInterpolation = dropped;
+    }
+
+    /** {@code new ReachInterpolationData(box)}, resetting the spare finished snapshot when there is one. */
+    private ReachInterpolationData nextFinishedInterpolation(SimpleCollisionBox box) {
+        ReachInterpolationData spare = spareFinishedInterpolation;
+        spareFinishedInterpolation = null;
+        // The constructor stores no Bedrock feet, and resetFinished keeps them.
+        if (spare != null
+                && riderInterpolation == null
+                && spare.bedrockStoredFeet() == null
+                && spare.resetFinished(box)) {
+            return spare;
+        }
+        return new ReachInterpolationData(box);
     }
 
     /**
@@ -1217,6 +1239,7 @@ public class PacketEntity {
             float targetPitch) {
         ReachInterpolationData spare = spareInterpolation;
         spareInterpolation = null;
+        spareFinishedInterpolation = null;
         if (spare != null
                 && riderInterpolation == null
                 && spare.restart(
@@ -1996,7 +2019,9 @@ public class PacketEntity {
                 || riderInterpolation != null
                 || newPacketLocation == oldPacketLocation
                 || !newPacketLocation.resetFinished(box)) {
-            this.newPacketLocation = new ReachInterpolationData(box);
+            ReachInterpolationData replaced = newPacketLocation;
+            this.newPacketLocation = nextFinishedInterpolation(box);
+            recycleInterpolation(replaced);
         }
         keepPositionCertainty();
         clientPositionChanged();
@@ -2175,6 +2200,30 @@ public class PacketEntity {
         if (!player.isBedrockMovement() && player.getClientVersion().isNewerThanOrEquals(ClientVersion.V_26_3)) {
             desyncClientPos = codecBase;
         }
+    }
+
+    /**
+     * Leaves a rider of the local player's riding trees on the seat it holds now, the one its last Entity#rideTick or
+     * the handler's Entity#positionRider gave it. Entity#stopRiding keeps its InterpolationHandler: a path it still
+     * follows stays, and its next tick shifts that path by the seat minus where its last step left it before stepping
+     * (AbstractInterpolationHandler#adjustInterpolationTargetFromDeltas); an idle rider settles on the seat through
+     * {@link #settleAtSeat}. A rider without that seat keeps its position.
+     */
+    public void settleAtCommittedSeat(CultPlayer player) {
+        if (riding == null || passengerPhysicalBox == null) return;
+        if (riderInterpolation == null
+                && newPacketLocation != null
+                && newPacketLocation.hasActiveInterpolationTarget()
+                && newPacketLocation.getExactMovementLocation() != null) {
+            blockEntityPhysicalBox = passengerPhysicalBox;
+            passengerPhysicalBox = null;
+            riderPushBoxes = null;
+            clientPhysicalPosition = positionFromCollisionBox(blockEntityPhysicalBox, clientPhysicalPosition);
+            clientPhysicalPositionExact = true;
+            clientPositionChanged();
+            return;
+        }
+        settleAtSeat(player, passengerPhysicalBox.copy());
     }
 
     public void setPositionRaw(SimpleCollisionBox box, float yaw, float pitch) {

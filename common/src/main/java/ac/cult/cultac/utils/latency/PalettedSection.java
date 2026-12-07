@@ -146,12 +146,15 @@ public final class PalettedSection {
                 .states();
     }
 
-    /** A block container read; {@code pooledFluidCount} is that of the pooled section it shares storage with, or -1. */
+    /**
+     * A block container read; {@code pooledFluidCount} is the fluid count of the contents of the pooled section it shares
+     * storage with, on a wire before 26.1, or -1.
+     */
     public record PooledRead(PalettedSection states, int pooledFluidCount) {}
 
     /**
      * As {@link #readBlocks(ByteBuf, ProtocolVersion, int, IntUnaryOperator, int, SectionPool)}, also giving a matched
-     * pooled section's fluid count, which wires before 26.1 do not carry.
+     * pooled section's fluid count by its contents, which wires before 26.1 do not carry.
      */
     private static PooledRead readBlocksPooled(
             ByteBuf input,
@@ -187,7 +190,13 @@ public final class PalettedSection {
             boolean canonical) {
         boolean lengthPrefixed = !version.atLeast(ProtocolVersion.V1_21_5);
         if (pool != null) {
-            var shared = pool.sharedBlocks(input, lengthPrefixed, registrySize, mapper, targetRegistrySize);
+            var shared = pool.sharedBlocks(
+                    input,
+                    lengthPrefixed,
+                    registrySize,
+                    mapper,
+                    targetRegistrySize,
+                    !version.atLeast(ProtocolVersion.V26_1));
             if (shared != null) return shared;
         }
         long fingerprint = SectionStore.fingerprint(input, lengthPrefixed);
@@ -366,8 +375,8 @@ public final class PalettedSection {
     }
 
     /**
-     * This thread's copy of the {@code length} bytes at {@code index}, null when they exceed the scratch; only the
-     * calling method reads it.
+     * This thread's copy of the {@code length} bytes, a whole number of longs, at {@code index}, null when they exceed
+     * the scratch; only the calling method reads it.
      */
     private static byte[] copiedBytes(ByteBuf input, int index, int length) {
         if (length > SCRATCH_BYTES) return null;
@@ -376,7 +385,9 @@ public final class PalettedSection {
             bytes = new byte[SCRATCH_BYTES];
             WORD_BYTES.set(new WeakReference<>(bytes));
         }
-        input.getBytes(index, bytes, 0, length);
+        // Without a memory address, a direct buffer's getBytes into an array allocates an NIO view per call.
+        if (!input.isDirect() || input.hasMemoryAddress()) input.getBytes(index, bytes, 0, length);
+        else for (int i = 0; i < length; i += Long.BYTES) BIG_ENDIAN_LONGS.set(bytes, i, input.getLong(index + i));
         return bytes;
     }
 

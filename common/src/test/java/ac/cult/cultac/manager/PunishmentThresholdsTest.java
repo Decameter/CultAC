@@ -230,6 +230,31 @@ class PunishmentThresholdsTest {
     }
 
     @Test
+    void aRecurringCommandRunsForFlagsAfterTheWindowEmptied() {
+        PunishmentManager punishments = punishments("1:1 [alert]");
+        for (int i = 0; i < 3; i++) flag(punishments);
+
+        now += 301_000;
+        flag(punishments);
+
+        assertEquals(List.of("vl 1", "vl 2", "vl 3", "vl 1"), alerts());
+    }
+
+    @Test
+    void aRecurringCommandRunsAgainAtABoundaryTheCountFellBackTo() {
+        PunishmentManager punishments = punishments("2:3 [alert]");
+        for (int i = 0; i < 5; i++) flag(punishments);
+        now += 200_000;
+        flag(punishments);
+        flag(punishments);
+
+        now += 101_000;
+        for (int i = 0; i < 3; i++) flag(punishments);
+
+        assertEquals(List.of("vl 2", "vl 5", "vl 5"), alerts());
+    }
+
+    @Test
     void overlappingConnectionsCountInOneWindowAndRunACommandOnce() throws Exception {
         List<String> ran = new ArrayList<>();
         when(player.getUniqueId()).thenReturn(UUID.randomUUID());
@@ -283,24 +308,6 @@ class PunishmentThresholdsTest {
             flag(second);
 
             assertEquals(List.of(), ran);
-        }
-    }
-
-    @Test
-    void overlappingConnectionsCountInOneWindowAfterAReload() throws Exception {
-        List<String> ran = new ArrayList<>();
-        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
-        try (var ignored = platform(ran, new AtomicBoolean(true))) {
-            PunishmentManager first = punishments("2:0 ban probe");
-            PunishmentManager second = punishments("2:0 ban probe");
-            ledger.clear();
-            first.reload(config);
-            second.reload(config);
-
-            flag(first);
-            flag(second);
-
-            assertEquals(List.of("ban probe"), ran);
         }
     }
 

@@ -33,6 +33,8 @@ public class PunishmentManager implements ConfigReloadable {
     // The state the groups count in, as the ledger last handed it out.
     private List<GroupState> states = List.of();
     private volatile boolean released;
+    // config.yml's skip-unheld-checks as the last reload applied it.
+    private boolean skipsUnheld;
     private String experimentalSymbol = "*";
     private String alertString;
     private boolean testMode;
@@ -93,50 +95,71 @@ public class PunishmentManager implements ConfigReloadable {
         PunishmentRules rules = PunishmentRules.parse(punish);
         groups.clear();
 
-        // To support reloading
-        for (AbstractCheck check : player.getChecks()) {
-            check.setEnabled(false);
-        }
-
         AbstractCheck[] known = player.getChecks().toArray(new AbstractCheck[0]);
-        String[] names = new String[known.length];
-        String[] alternativeNames = new String[known.length];
-        // The groups name checks as the name version of punishments.yml has them.
-        int nameVersion = CheckNames.version(config, CheckNames.PUNISHMENTS_KEY);
-        for (int i = 0; i < known.length; i++) {
-            names[i] = lowerCase(known[i] instanceof Check check ? check.nameIn(nameVersion) : known[i].getCheckName());
-            alternativeNames[i] = lowerCase(known[i].getAlternativeName());
-        }
-        List<GroupState> fresh = new ArrayList<>();
-        for (PunishmentRules.Group rule : rules.groups()) {
-            List<ParsedCommand> parsed = new ArrayList<>();
-            for (PunishmentRules.Command command : rule.commands()) {
-                parsed.add(new ParsedCommand(
-                        command.threshold(),
-                        command.interval(),
-                        command.command(),
-                        alertFormat(config, command.command())));
-            }
-            fresh.add(new GroupState(parsed, new ViolationWindow(), rule.removeViolationsAfter() * 1000));
-        }
-        List<GroupState> states = counted(rules.groups(), fresh);
-        for (int g = 0; g < states.size(); g++) {
-            PunishmentRules.Group rule = rules.groups().get(g);
-            List<AbstractCheck> held = new ArrayList<>();
+        // Each check is set once, after the groups are read: a held check's handlers keep running through the reload.
+        boolean[] held = new boolean[known.length];
+        boolean read = false;
+        try {
+            String[] names = new String[known.length];
+            String[] alternativeNames = new String[known.length];
+            // The groups name checks as the name version of punishments.yml has them.
+            int nameVersion = CheckNames.version(config, CheckNames.PUNISHMENTS_KEY);
             for (int i = 0; i < known.length; i++) {
-                if (rule.holds(names[i], alternativeNames[i])) held.add(known[i]);
+                names[i] = lowerCase(
+                        known[i] instanceof Check check ? check.nameIn(nameVersion) : known[i].getCheckName());
+                alternativeNames[i] = lowerCase(known[i].getAlternativeName());
             }
-            for (AbstractCheck check : held) check.setEnabled(true);
-            groups.add(new PunishGroup(new HashSet<>(held), states.get(g)));
-        }
-        for (int i = 0; i < known.length; i++) {
-            if (PunishmentRules.holds(rules.unreadGroupSelectors(), names[i], alternativeNames[i])) {
-                known[i].setEnabled(true);
+            List<GroupState> fresh = new ArrayList<>();
+            for (PunishmentRules.Group rule : rules.groups()) {
+                List<ParsedCommand> parsed = new ArrayList<>();
+                for (PunishmentRules.Command command : rule.commands()) {
+                    parsed.add(new ParsedCommand(
+                            command.threshold(),
+                            command.interval(),
+                            command.command(),
+                            alertFormat(config, command.command())));
+                }
+                fresh.add(new GroupState(parsed, new ViolationWindow(), rule.removeViolationsAfter() * 1000));
             }
+            List<GroupState> states = counted(rules.groups(), fresh);
+            for (int g = 0; g < states.size(); g++) {
+                PunishmentRules.Group rule = rules.groups().get(g);
+                Set<AbstractCheck> checks = new HashSet<>();
+                for (int i = 0; i < known.length; i++) {
+                    if (rule.holds(names[i], alternativeNames[i])) {
+                        checks.add(known[i]);
+                        held[i] = true;
+                    }
+                }
+                groups.add(new PunishGroup(checks, states.get(g)));
+            }
+            for (int i = 0; i < known.length; i++) {
+                if (PunishmentRules.holds(rules.unreadGroupSelectors(), names[i], alternativeNames[i])) held[i] = true;
+            }
+            read = true;
+        } finally {
+            // While some group cannot be read no check stops for want of one.
+            if (!read) Arrays.fill(held, false);
+            boolean readAll = read && rules.failure() == null;
+            hold(known, held, readAll && config.getBooleanElse(Check.SKIP_UNHELD_KEY, false));
         }
         if (rules.failure() != null) {
             LogUtil.error("Error while loading punishments.yml! This is likely your fault!", rules.failure());
         }
+    }
+
+    /**
+     * Sets each check's hold and {@value Check#SKIP_UNHELD_KEY} together. While the key is on the dispatch loops ask
+     * each check whether it runs, so the flag is raised before any check stops and lowered after every check resumes.
+     */
+    private void hold(AbstractCheck[] known, boolean[] held, boolean skip) {
+        if (skip && !skipsUnheld) player.checkManager.skipUnheld(true);
+        for (int i = 0; i < known.length; i++) {
+            if (known[i] instanceof Check check) check.hold(held[i], skip);
+            else known[i].setEnabled(held[i]);
+        }
+        if (!skip && skipsUnheld) player.checkManager.skipUnheld(false);
+        skipsUnheld = skip;
     }
 
     /** What {@code command} alerts with: {@code alerts-format}, or the message an {@code [alert:<key>]} names. */
@@ -188,10 +211,11 @@ public class PunishmentManager implements ConfigReloadable {
      * MessageUtil#miniMessage} when {@code asText}; {@code verbose} is rendered only for a %verbose% in it.
      */
     private String replaceAlertPlaceholders(
-            ParsedCommand command, int vl, Check check, Supplier<String> verbose, boolean asText) {
+            PunishGroup group, ParsedCommand command, int vl, Check check, Supplier<String> verbose, boolean asText) {
         String original = command.alertFormat != null
                 ? command.alertFormat
                 : command.command.replace("[alert]", alertString).replace("[proxy]", proxyAlertString);
+        if (original.contains("%group_flags%")) original = original.replace("%group_flags%", groupFlags(group));
         String filled = original.replace("%check_name%", check.getDisplayName())
                 .replace("%experimental%", check.isExperimental() ? experimentalSymbol : "")
                 .replace("%vl%", Integer.toString(vl))
@@ -203,6 +227,27 @@ public class PunishmentManager implements ConfigReloadable {
         if (!replaced.contains("%verbose%")) return replaced;
         String text = safeGet(verbose);
         return replaced.replace("%verbose%", asText ? MessageUtil.plainText(text) : MessageUtil.miniMessageSafe(text));
+    }
+
+    /**
+     * The flags in {@code group}'s window as {@code <check> x<count>} by check display name, most flags first, joined
+     * by ", ". A check the group does not hold shows by its stable key.
+     */
+    static String groupFlags(PunishGroup group) {
+        Map<String, Integer> byKey = new HashMap<>();
+        synchronized (group.violations) {
+            group.violations.forEachCount(byKey::put);
+        }
+        Map<String, Integer> counts = new HashMap<>();
+        for (Map.Entry<String, Integer> entry : byKey.entrySet()) {
+            Check check = heldCheck(group, entry.getKey());
+            counts.merge(check != null ? check.getDisplayName() : entry.getKey(), entry.getValue(), Integer::sum);
+        }
+        List<Map.Entry<String, Integer>> sorted = new ArrayList<>(counts.entrySet());
+        sorted.sort(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()));
+        StringJoiner joined = new StringJoiner(", ");
+        for (Map.Entry<String, Integer> entry : sorted) joined.add(entry.getKey() + " x" + entry.getValue());
+        return joined.toString();
     }
 
     public boolean handleAlert(CultPlayer player, String verbose, Check check) {
@@ -240,7 +285,7 @@ public class PunishmentManager implements ConfigReloadable {
                             && CultAPI.INSTANCE.getAlertManager().hasVerboseListeners(player)) {
                         sentDebug = true;
                         try {
-                            String listenerCmd = replaceAlertPlaceholders(command, vl, check, verbose, true);
+                            String listenerCmd = replaceAlertPlaceholders(group, command, vl, check, verbose, true);
                             verboseListeners = CultAPI.INSTANCE
                                     .getAlertManager()
                                     .sendVerbose(
@@ -268,7 +313,7 @@ public class PunishmentManager implements ConfigReloadable {
                         boolean canceled = false;
                         if (!builtin || !COMMAND_CHANNEL.isEmpty()) {
                             try {
-                                cmd = replaceAlertPlaceholders(command, vl, check, shown, false);
+                                cmd = replaceAlertPlaceholders(group, command, vl, check, shown, false);
                                 canceled = COMMAND_CHANNEL.fire(
                                         RuntimeEnvironment.outwardUser(player),
                                         RuntimeEnvironment.outwardCheck(check),
@@ -308,12 +353,12 @@ public class PunishmentManager implements ConfigReloadable {
                                     CultAPI.INSTANCE
                                             .getAlertManager()
                                             .forwardAlert(MessageUtil.relayed(MessageUtil.miniMessage(
-                                                    replaceAlertPlaceholders(command, vl, check, shown, true))));
+                                                    replaceAlertPlaceholders(group, command, vl, check, shown, true))));
                                 case "[alert]" -> {
                                     sentDebug = true;
                                     Component message = CheckNameLink.link(
                                             MessageUtil.miniMessage(
-                                                    replaceAlertPlaceholders(command, vl, check, shown, true)),
+                                                    replaceAlertPlaceholders(group, command, vl, check, shown, true)),
                                             check);
                                     if (testMode) { // secret test mode
                                         if (verboseListeners == null
@@ -411,6 +456,13 @@ public class PunishmentManager implements ConfigReloadable {
                 // cools below their threshold.
                 command.nextBoundary = command.threshold;
                 return false;
+            }
+            if (violationCount <= command.nextBoundary - command.interval) {
+                // Flags left the window since the last run, so the count is back at or under a boundary that already
+                // ran; it runs again on reaching it. The count is never under the threshold here, so the "1:1 [log]"
+                // that stores text flags would otherwise skip flags until the count passed its old high again.
+                command.nextBoundary = command.threshold
+                        + Math.ceilDiv(violationCount - command.threshold, command.interval) * command.interval;
             }
             command.executeCount++;
             if (violationCount < command.nextBoundary) return false;

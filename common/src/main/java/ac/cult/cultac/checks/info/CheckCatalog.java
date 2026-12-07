@@ -44,6 +44,7 @@ import ac.cult.cultac.checks.impl.badpackets.BadPacketsWindow;
 import ac.cult.cultac.checks.impl.badpackets.BadPacketsX;
 import ac.cult.cultac.checks.impl.badpackets.BadPacketsY;
 import ac.cult.cultac.checks.impl.badpackets.BadPacketsZ;
+import ac.cult.cultac.checks.impl.badpackets.FreecamA;
 import ac.cult.cultac.checks.impl.bedrock.BedrockMovement;
 import ac.cult.cultac.checks.impl.breaking.AirLiquidBreak;
 import ac.cult.cultac.checks.impl.breaking.FarBreak;
@@ -148,7 +149,6 @@ import ac.cult.cultac.checks.impl.packetorder.PacketOrderK;
 import ac.cult.cultac.checks.impl.packetorder.PacketOrderL;
 import ac.cult.cultac.checks.impl.packetorder.PacketOrderM;
 import ac.cult.cultac.checks.impl.packetorder.PacketOrderN;
-import ac.cult.cultac.checks.impl.packetorder.PacketOrderO;
 import ac.cult.cultac.checks.impl.ping.PingA;
 import ac.cult.cultac.checks.impl.ping.TransactionOrder;
 import ac.cult.cultac.checks.impl.post.PostCheck;
@@ -391,6 +391,7 @@ public final class CheckCatalog {
             check(BadPacketsR.class, PACKETS),
             check(BadPacketsT.class, PACKETS),
             check(BadPacketsV.class, PACKETS),
+            check(FreecamA.class, PACKETS),
             check(BadPacketsVehicle.class, PACKETS),
             check(BadPacketsW.class, PACKETS),
             check(BadPacketsWindow.class, PACKETS),
@@ -412,7 +413,6 @@ public final class CheckCatalog {
             check(PacketOrderL.class, PACKETS),
             check(PacketOrderM.class, PACKETS),
             check(PacketOrderN.class, PACKETS),
-            check(PacketOrderO.class, PACKETS),
             check(PingA.class, PACKETS),
             check(PostCheck.INFO, PACKETS),
             check(SkinBlinker.class, PACKETS),

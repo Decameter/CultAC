@@ -13,7 +13,10 @@ import ac.cult.cultac.protocol.data.ProtocolData;
 import ac.cult.cultac.protocol.data.RegistryNames;
 import ac.cult.cultac.protocol.packet.ClientboundPackets;
 import ac.cult.cultac.protocol.packet.ServerboundPackets;
+import ac.cult.cultac.protocol.packet.serverbound.ServerboundPlayerAction;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundPlayerInput;
+import ac.cult.cultac.protocol.packet.serverbound.ServerboundUseItem;
+import ac.cult.cultac.protocol.packet.serverbound.ServerboundUseItemOn;
 import ac.cult.cultac.runtime.RuntimeEnvironment;
 import ac.cult.cultac.utils.anticheat.LogUtil;
 import ac.cult.cultac.utils.latency.ClientWorldRegistries;
@@ -53,6 +56,10 @@ public final class CultConnection
     private volatile boolean disconnected;
     /** Preparation reached a final outcome without an inspected user: excluded, refused or failed open. */
     private volatile boolean excluded;
+    /** Left to the CultAC Geyser extension that marked it, which inspects its Bedrock session. */
+    private volatile boolean inspectedUpstream;
+
+    private boolean invalidMarkWarned;
 
     private final PacketDispatcher dispatcher;
     private final ProjectedPackets packets;
@@ -394,6 +401,23 @@ public final class CultConnection
         excluded = true;
     }
 
+    /** Whether a CultAC Geyser extension in front of this server inspects this connection's Bedrock session. */
+    public boolean inspectedUpstream() {
+        return inspectedUpstream;
+    }
+
+    void excludeInspectedUpstream() {
+        inspectedUpstream = true;
+        excluded = true;
+    }
+
+    /** True the first time this connection presents an invalid upstream inspection mark. */
+    boolean warnInvalidMark() {
+        if (invalidMarkWarned) return false;
+        invalidMarkWarned = true;
+        return true;
+    }
+
     synchronized boolean markDisconnected() {
         if (disconnected) return false;
         disconnected = true;
@@ -627,6 +651,14 @@ public final class CultConnection
             if (values != null) values.beginConfiguration();
         }
         if (packet instanceof ServerboundPlayerInput input && player != null) player.forwardedShift = input.shift();
+        // ServerPlayerGameMode handles the digs in the order they leave here; a dropped one never reaches it.
+        if (packet instanceof ServerboundPlayerAction dig && player != null) {
+            player.blockActionReconciler.digReachedServer(dig);
+        }
+        // ServerGamePacketListenerImpl#checkLimit counts the uses in the order and at the times they leave here.
+        if ((packet instanceof ServerboundUseItem || packet instanceof ServerboundUseItemOn) && player != null) {
+            player.blockActionReconciler.useReachedServer();
+        }
         if (type == ServerboundPackets.CLIENT_TICK_END || serverbound != ConnectionPhase.PLAY) clientTickEnded();
         else if (type == ServerboundPackets.MOVE_PLAYER
                 && packets.observed().supports(ServerboundPackets.CLIENT_TICK_END)) midClientTick = true;
@@ -644,6 +676,19 @@ public final class CultConnection
     /** The serverbound packets processed and not yet forwarded. On the owner. */
     public ForwardHold forwardHold() {
         return forwardHold;
+    }
+
+    /**
+     * Names {@code packet} to go to the server in place of the held packet being received if that one is dropped.
+     * False when the packet being received is not held. On the owner.
+     */
+    public <R> boolean forwardIfHeldPacketDropped(PacketType<R> type, R packet) {
+        var encoded = packets.encode(ConnectionPhase.PLAY, type, packet, channel.alloc(), this);
+        if (encoded.frames().size() != 1) {
+            encoded.frames().forEach(ByteBuf::release);
+            throw new IllegalStateException("Inbound replacement must encode one physical frame");
+        }
+        return forwardHold.forwardIfDropped(encoded.frames().getFirst(), type, packet);
     }
 
     /** Runs {@code task} once, right after the next tick end is forwarded or the client leaves play. On the owner. */

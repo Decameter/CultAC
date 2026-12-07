@@ -79,6 +79,7 @@ import ac.cult.cultac.utils.nmsutil.EntityTypeUtil;
 import ac.cult.cultac.utils.nmsutil.GetBoundingBox;
 import ac.cult.cultac.utils.nmsutil.WatchableIndexUtil;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -98,6 +99,9 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
     private static final double VEHICLE_MOVE_RESYNC_SNAP_NUDGE = 7.0E-6D;
 
     private static final int MOVEMENT_SLOTS = Long.SIZE;
+    private static final int MAX_BURST_MOVEMENT_SLOTS = 7 * Long.SIZE;
+    // Times in a row no slot is in flight, with no burst slot taken since the last, before the burst slots go.
+    private static final int BURST_QUIET_DRAINS = 200;
     // By model entity ID: whether the type is an item frame or a glow item frame.
     private static final boolean[] ITEM_FRAME_TYPES = itemFrameTypes();
     private final PacketHandlerEntityTransform transformScratch = new PacketHandlerEntityTransform();
@@ -118,6 +122,13 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
     private final EntityMovement[] movementSlots = new EntityMovement[MOVEMENT_SLOTS];
     private int filledMovementSlots;
     private long freeMovementSlots;
+    // Slots beyond movementSlots, numbered from MOVEMENT_SLOTS; dropped after BURST_QUIET_DRAINS drains without one taken.
+    private EntityMovement @Nullable [] burstMovementSlots;
+    private long @Nullable [] freeBurstMovementSlots;
+    private int filledBurstMovementSlots;
+    private int movementsInFlight;
+    private boolean burstSlotTaken;
+    private int quietDrains;
 
     /**
      * One clientbound entity movement. A relative move holds its delta until the packet handler decodes it against the
@@ -141,7 +152,8 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
         private boolean relativeToClientPosition;
         private int proofTransaction;
         private @Nullable ControlledRootTeleport controlledRootTeleport;
-        // The movement's index in movementSlots, or -1 when it is not reused.
+        // The movement's slot: its index in movementSlots below MOVEMENT_SLOTS, in burstMovementSlots from it; -1 when it
+        // is not reused.
         private final int slot;
 
         /** A copy no slot holds, so whatever keeps it never meets a reused movement. */
@@ -245,8 +257,11 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
 
         @Override
         public void run() {
-            applyAtProof(this);
-            recycle(this);
+            try {
+                applyAtProof(this);
+            } finally {
+                recycle(this);
+            }
         }
     }
 
@@ -259,22 +274,86 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
         if (free != 0) {
             if (ownsProofTasks()) {
                 freeMovementSlots = free & (free - 1);
+                movementsInFlight++;
                 return movementSlots[Long.numberOfTrailingZeros(free)];
             }
-        } else if (filledMovementSlots < movementSlots.length && ownsProofTasks()) {
-            EntityMovement movement = new EntityMovement(filledMovementSlots);
-            movementSlots[filledMovementSlots++] = movement;
-            return movement;
+        } else if (filledMovementSlots < movementSlots.length) {
+            if (ownsProofTasks()) {
+                EntityMovement movement = new EntityMovement(filledMovementSlots);
+                movementSlots[filledMovementSlots++] = movement;
+                movementsInFlight++;
+                return movement;
+            }
+        } else if (ownsProofTasks()) {
+            EntityMovement movement = burstMovement();
+            if (movement != null) {
+                movementsInFlight++;
+                return movement;
+            }
         }
         return new EntityMovement(-1);
+    }
+
+    /** A free or new burst slot, or null when all {@link #MAX_BURST_MOVEMENT_SLOTS} are in flight. */
+    private @Nullable EntityMovement burstMovement() {
+        burstSlotTaken = true;
+        EntityMovement[] slots = burstMovementSlots;
+        long[] free = freeBurstMovementSlots;
+        if (slots != null && free != null) {
+            for (int word = 0, words = (filledBurstMovementSlots + Long.SIZE - 1) / Long.SIZE; word < words; word++) {
+                long bits = free[word];
+                if (bits == 0) continue;
+                free[word] = bits & (bits - 1);
+                return slots[word * Long.SIZE + Long.numberOfTrailingZeros(bits)];
+            }
+        }
+        if (slots == null || free == null || filledBurstMovementSlots == slots.length) {
+            if (slots != null && slots.length == MAX_BURST_MOVEMENT_SLOTS) return null;
+            int length = slots == null ? Long.SIZE : Math.min(slots.length * 2, MAX_BURST_MOVEMENT_SLOTS);
+            slots = burstMovementSlots =
+                    slots == null ? new EntityMovement[length] : Arrays.copyOf(slots, length);
+            freeBurstMovementSlots =
+                    free == null ? new long[length / Long.SIZE] : Arrays.copyOf(free, length / Long.SIZE);
+        }
+        EntityMovement movement = new EntityMovement(MOVEMENT_SLOTS + filledBurstMovementSlots);
+        slots[filledBurstMovementSlots++] = movement;
+        return movement;
     }
 
     /** Frees the slot of a movement no queue, task or caller holds any more. */
     private void recycle(EntityMovement movement) {
         if (movement.slot < 0 || !ownsProofTasks()) return;
         movement.path = null;
+        if (movement.deltaMovement != DeltaMovementChange.NONE) movement.deltaMovement = null;
         if (movement.controlledRootTeleport != null) movement.controlledRootTeleport = null;
-        freeMovementSlots |= 1L << movement.slot;
+        int slot = movement.slot;
+        if (slot < MOVEMENT_SLOTS) {
+            long bit = 1L << slot;
+            if ((freeMovementSlots & bit) != 0) return;
+            freeMovementSlots |= bit;
+        } else {
+            EntityMovement[] slots = burstMovementSlots;
+            long[] free = freeBurstMovementSlots;
+            int index = slot - MOVEMENT_SLOTS;
+            // A movement from a dropped burst array owns no slot.
+            if (slots == null || free == null || index >= filledBurstMovementSlots || slots[index] != movement) {
+                return;
+            }
+            long bit = 1L << index;
+            if ((free[index / Long.SIZE] & bit) != 0) return;
+            free[index / Long.SIZE] |= bit;
+        }
+        if (--movementsInFlight == 0 && burstMovementSlots != null) {
+            if (burstSlotTaken) {
+                burstSlotTaken = false;
+                quietDrains = 0;
+            } else if (++quietDrains >= BURST_QUIET_DRAINS) {
+                burstMovementSlots = null;
+                freeBurstMovementSlots = null;
+                filledBurstMovementSlots = 0;
+                quietDrains = 0;
+            }
+        }
     }
 
     private EntityMovement relativeEntityPacket(
@@ -1654,7 +1733,9 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
         }
 
         VehicleMountResyncState mountResyncState = null;
-        if (mountsLocalPlayer) {
+        // ClientPacketListener#handleSetEntityPassengersPacket changes nothing for a list it already applied.
+        if (mountsLocalPlayer
+                && !player.compensatedEntities.vehicles.isServerPassengerListOf(packet.vehicleId(), passengers)) {
             if (!player.isObserveOnly()
                     && player.compensatedEntities.vehicles.shouldProtocolResyncOnMount(vehicle, passengers)) {
                 mountResyncState = vehicleMountResyncState(packet.vehicleId());
@@ -2306,10 +2387,12 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
      * Entity#positionRider on the player at once. ClientPacketListener#handleTeleportEntity interpolates a root the
      * client does not move unless the jump exceeds 64 blocks (setValuesFromPositionPacket); #handleEntityPositionSync
      * seats the player whenever the root is not interpolating afterwards: snapped, or without a running path.
+     * Entity#positionRider seats only a direct passenger (read from 1.21.11; older clients keep the previous model),
+     * so a player riding another passenger of {@code entity} stays where its last ride tick left it.
      */
     private boolean seatsLocalRiderAtOnce(PacketEntity entity, EntityMovement movement) {
         if (player.isBedrockMovement() || player.getClientVersion().isOlderThan(ClientVersion.V_1_21_2)) return false;
-        if (!movement.hasPosition || !ridesIndirectly(entity)) return false;
+        if (!movement.hasPosition || !handlerSeatsLocalRider(entity)) return false;
         // A root the client moves answers its teleport with a MoveVehicle (ControlledRootTeleport).
         if (player.compensatedEntities.vehicles.canClientAuthoritativelyMoveVisibleRoot(entity)) return false;
         return switch (movement.kind) {
@@ -2328,9 +2411,15 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
         };
     }
 
+    /** Whether Entity#positionRider on {@code entity} reaches the local player: a direct rider (read from 1.21.11). */
+    private boolean handlerSeatsLocalRider(PacketEntity entity) {
+        if (player.getClientVersion().isOlderThan(ClientVersion.V_1_21_11)) return ridesIndirectly(entity);
+        return player.compensatedEntities.getSelf().getRiding() == entity;
+    }
+
     /** Entity#positionRider on the local player from the position the handler set; its next ride tick starts there. */
     private void seatLocalRider(PacketEntity entity, EntityMovement movement) {
-        if (!ridesIndirectly(entity)) return;
+        if (!handlerSeatsLocalRider(entity)) return;
         Vec3 seat = BoundingBoxSize.getRidingOffsetFromVehicle(
                 entity,
                 player.compensatedEntities.getSelf(),
@@ -2418,7 +2507,9 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
         applyDeltaMovementUpdate(entity, movement);
         clearPacketHandlerDeltaMovement(movement);
         entity.onSecondTransaction();
-        player.compensatedEntities.updatePassengerPositions();
+        // A passenger moves outside Entity#rideTick only by the handler's positionRider (read from 1.21.11).
+        if (player.isBedrockMovement() || player.getClientVersion().isOlderThan(ClientVersion.V_1_21_11))
+            player.compensatedEntities.updatePassengerPositions();
         if (seatsLocalRider) seatLocalRider(entity, movement);
     }
 
@@ -2648,6 +2739,7 @@ public class PacketEntityReplication extends CultProcessor implements CheckListe
     }
 
     private static MovementEffect toMovementEffect(String effect) {
+        if (effect == null) return null;
         return switch (effect) {
             case "minecraft:blindness" -> MovementEffect.BLINDNESS;
             case "minecraft:conduit_power" -> MovementEffect.CONDUIT_POWER;
