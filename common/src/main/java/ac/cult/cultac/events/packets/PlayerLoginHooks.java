@@ -69,7 +69,7 @@ public class PlayerLoginHooks implements UserLifecycleHooks {
                 "cult.alerts.enable-on-join.silent",
                 (p, silent) -> CultAPI.INSTANCE.getAlertManager().toggleAlerts(p, silent),
                 (p, value) -> CultAPI.INSTANCE.getAlertManager().setAlertsEnabled(p, value, true));
-        applyToggle(
+        if (verboseOnJoin()) applyToggle(
                 platformPlayer,
                 toggles,
                 PlayerToggleStore.KEY_VERBOSE,
@@ -96,6 +96,17 @@ public class PlayerLoginHooks implements UserLifecycleHooks {
                 && config.getConfig().getBooleanElse("spectators.hide-regardless", false)) {
             CultAPI.INSTANCE.getSpectateManager().onLogin(platformPlayer.getUniqueId());
         }
+    }
+
+    /**
+     * {@code verbose.enable-on-join}: whether a join turns verbose on, from a stored or cloud toggle or the
+     * {@code cult.verbose.enable-on-join} permission. With false, staff start every session with verbose off.
+     */
+    public static boolean verboseOnJoin() {
+        var api = CultAPI.INSTANCE;
+        var manager = api == null ? null : api.getConfigManager();
+        var config = manager == null ? null : manager.getConfig();
+        return config == null || config.getBooleanElse("verbose.enable-on-join", true);
     }
 
     static void applyToggle(

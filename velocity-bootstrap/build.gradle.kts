@@ -17,6 +17,9 @@ dependencies {
     compileOnly("com.velocitypowered:velocity-api:3.4.0")
     implementation(project(":reload-host"))
     implementation(libs.cult.internal.shims)
+    // The shared datastore's mysql backend loads com.mysql.cj.jdbc.Driver from this plugin's classloader, and
+    // Velocity ships no JDBC driver. Protobuf is only for the X DevAPI, which the JDBC path never touches.
+    runtimeOnly("com.mysql:mysql-connector-j:9.6.0") { exclude(group = "com.google.protobuf") }
     compileOnly("io.netty:netty-handler:4.2.18.Final")
     annotationProcessor("com.velocitypowered:velocity-api:3.4.0")
 }

@@ -1,6 +1,7 @@
 package ac.cult.cultac.cloud.settings;
 
 import ac.cult.cultac.CultAPI;
+import ac.cult.cultac.events.packets.PlayerLoginHooks;
 import ac.cult.cultac.manager.AlertManagerImpl;
 import ac.cult.cultac.manager.alerts.AlertScope;
 import ac.cult.cultac.manager.alerts.AlertScopes;
@@ -125,7 +126,7 @@ public final class CloudStaffSettings {
         Boolean on = toggle(player, settings, PlayerToggleStore.KEY_ALERTS, "cult.alerts");
         if (on != null) staff.toggle(player, PlayerToggleStore.KEY_ALERTS, on);
         on = toggle(player, settings, PlayerToggleStore.KEY_VERBOSE, "cult.verbose");
-        if (on != null) staff.toggle(player, PlayerToggleStore.KEY_VERBOSE, on);
+        if (on != null && (!on || PlayerLoginHooks.verboseOnJoin())) staff.toggle(player, PlayerToggleStore.KEY_VERBOSE, on);
         on = toggle(player, settings, PlayerToggleStore.KEY_BRANDS, "cult.brand");
         if (on != null) staff.toggle(player, PlayerToggleStore.KEY_BRANDS, on);
         AlertScope scope = AlertScope.parse(settings.get(AlertScopes.SETTING_KEY));
