@@ -1,5 +1,6 @@
 package ac.cult.cultac.platform.velocity;
 
+import ac.cult.cultac.bridge.protocol.BridgeMessage;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.ClearActiveItem;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.ClientMods;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.CloseInventory;
@@ -216,6 +217,14 @@ final class VelocityPlayer implements PlatformPlayer {
     public CultEntity getVehicle() {
         // Packet vehicle prediction remains in CompensatedEntities. There is no native entity API.
         return null;
+    }
+
+    @Override
+    public boolean mitigate(BridgeMessage.Mitigate mitigation) {
+        var session = bridge(ServerCapability.MITIGATIONS);
+        if (session == null) return false;
+        session.send(mitigation);
+        return true;
     }
 
     @Override

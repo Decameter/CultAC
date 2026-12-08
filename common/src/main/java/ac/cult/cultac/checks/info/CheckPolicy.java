@@ -93,6 +93,9 @@ public final class CheckPolicy {
                         if (alertAt == null || threshold < alertAt) alertAt = threshold;
                     }
                     case "[log]" -> recorded = true;
+                    case "[console]" -> {
+                        // The console's copy of the alert: neither staff alert nor punishment.
+                    }
                     case "[webhook]" -> webhook = true;
                     default -> actions.add(new Action(commandWord(command.command()), threshold));
                 }

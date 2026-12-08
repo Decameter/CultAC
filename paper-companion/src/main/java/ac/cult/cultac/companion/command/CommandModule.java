@@ -3,6 +3,7 @@ package ac.cult.cultac.companion.command;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Command;
 import ac.cult.cultac.bridge.protocol.CommandRoots;
 import ac.cult.cultac.bridge.protocol.ServerCapability;
+import ac.cult.cultac.companion.Scheduling;
 import ac.cult.cultac.companion.api.ApiModule;
 import ac.cult.cultac.companion.bridge.CompanionBridge;
 import com.destroystokyo.paper.event.server.AsyncTabCompleteEvent;
@@ -26,7 +27,6 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.Nullable;
 
 /** Registers the /cult command family and forwards it to the proxy. */
@@ -42,7 +42,7 @@ public final class CommandModule {
 
     private static CommandRelay relay;
     private static Listener completions;
-    private static BukkitTask sweeper;
+    private static Scheduling.Handle sweeper;
 
     private CommandModule() {}
 
@@ -86,8 +86,7 @@ public final class CommandModule {
         relay = created;
         completions = listener;
         if (bridge.isEnabled()) {
-            sweeper =
-                    Bukkit.getScheduler().runTaskTimerAsynchronously(plugin, created::sweep, SWEEP_TICKS, SWEEP_TICKS);
+            sweeper = Scheduling.runAsyncTimer(plugin, created::sweep, SWEEP_TICKS, SWEEP_TICKS);
         }
     }
 
@@ -137,7 +136,7 @@ public final class CommandModule {
 
     /**
      * Console output is thread-safe; RCON output goes to the server log, as the RCON reply is already sent when the proxy
-     * answers; every other sender hears back on the main thread, in order.
+     * answers; every other sender hears back on the main thread (Folia: its own region), in order.
      */
     private static Consumer<Component> output(Plugin plugin, CommandSender sender) {
         if (sender instanceof ConsoleCommandSender) return sender::sendMessage;
@@ -146,10 +145,7 @@ public final class CommandModule {
             return message ->
                     logger.info(PlainTextComponentSerializer.plainText().serialize(message));
         }
-        return message -> {
-            if (Bukkit.isPrimaryThread()) sender.sendMessage(message);
-            else if (plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin, () -> sender.sendMessage(message));
-        };
+        return message -> Scheduling.runFor(plugin, sender, () -> sender.sendMessage(message));
     }
 
     /** Serves the console only; players complete against the proxy's command tree. */

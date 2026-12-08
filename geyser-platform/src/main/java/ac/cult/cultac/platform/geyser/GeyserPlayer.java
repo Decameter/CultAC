@@ -1,5 +1,6 @@
 package ac.cult.cultac.platform.geyser;
 
+import ac.cult.cultac.bridge.protocol.BridgeMessage;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.ClearActiveItem;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.CloseInventory;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.SetGameMode;
@@ -210,6 +211,14 @@ final class GeyserPlayer implements PlatformPlayer {
     @Override
     public @Nullable CultEntity getVehicle() {
         return null;
+    }
+
+    @Override
+    public boolean mitigate(BridgeMessage.Mitigate mitigation) {
+        var session = bridge(ServerCapability.MITIGATIONS);
+        if (session == null) return false;
+        session.send(mitigation);
+        return true;
     }
 
     @Override

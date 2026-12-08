@@ -221,6 +221,27 @@ class AlertPlaceholderTextTest {
     }
 
     @Test
+    void consoleCommandPrintsTheAlertLineToTheConsoleOnly() throws Exception {
+        PlatformServer server = mock(PlatformServer.class);
+        var console = mock(ac.cult.cultac.platform.api.sender.Sender.class);
+        when(server.getConsoleSender()).thenReturn(console);
+        Field field = AlertManagerImpl.class.getDeclaredField("platformServer");
+        field.setAccessible(true);
+        Object original = field.get(null);
+        field.set(null, server);
+        try {
+            flag("&f%player% failed", "Steve", "vanilla", "verbose", "1:0 [console]");
+        } finally {
+            field.set(null, original);
+        }
+        var printed = ArgumentCaptor.forClass(Component.class);
+        verify(console).sendMessage(printed.capture());
+        assertEquals("Steve failed", PlainTextComponentSerializer.plainText().serialize(printed.getValue()));
+        verify(player, never()).sendMessage(any(Component.class));
+        verify(server, never()).forwardAlert(anyString());
+    }
+
+    @Test
     void aFlagRunsItsOtherCommandsWhenItsAlertCannotBeRendered() throws Exception {
         var external = CultAPI.INSTANCE.getExternalAPI();
         Function<GrimUser, String> registered =

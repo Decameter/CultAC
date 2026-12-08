@@ -638,6 +638,11 @@ public final class AlertManagerImpl implements AlertManager, ConfigReloadable, S
         platformServer.forwardAlert(message);
     }
 
+    /** Prints an alert line to this server's console only, whatever print-to-console says: no staff member sees it. */
+    public void sendToConsole(Component component) {
+        if (platformServer != null) platformServer.getConsoleSender().sendMessage(component);
+    }
+
     private Recipients raise(
             AlertType type, AlertSubject subject, Component component, @Nullable Recipients excluding) {
         Predicate<PlatformPlayer> covered =

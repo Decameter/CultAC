@@ -6,8 +6,11 @@ import ac.cult.cultac.checks.type.CheckListener;
 import ac.cult.cultac.player.CultPlayer;
 import ac.grim.grimac.api.config.ConfigManager;
 import ac.grim.grimac.api.storage.verbose.Verbose;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * The cloud service's findings on this player, one violation each, so the punishment groups that select {@code Cloud}
@@ -36,8 +39,34 @@ public class Cloud extends Check implements CheckListener {
      * least the configured minimum, at most {@link #MAX_PER_MINUTE} a minute.
      */
     public void finding(@NotNull String checkId, double confidence, @NotNull String detail) {
+        finding(checkId, "", confidence, detail);
+    }
+
+    /**
+     * A finding the service sent under {@code category}, on the player's packet thread: it flags as {@link
+     * #finding(String, double, String)} does, and its alert reads as the {@code cloud-alerts} line of the category's
+     * group.
+     */
+    public void finding(@NotNull String checkId, @NotNull String category, double confidence, @NotNull String detail) {
         if (!(confidence >= 0 && confidence <= 1) || confidence < minConfidence || !counted()) return;
-        flag(V.write(verbose()).str(checkId).f64(confidence).str(detail));
+        flag(V.write(verbose()).str(checkId).f64(confidence).str(detail), alert(checkId, category, confidence, detail));
+    }
+
+    /**
+     * What a finding's alert says: the service's check as the label, the {@code cloud-alerts} group its category is
+     * worded by, its confidence as the information and its detail as the debug.
+     */
+    static CloudAlert alert(String checkId, String category, double confidence, String detail) {
+        String information = Math.round(confidence * 100) + "% confidence";
+        return new CloudAlert(checkId, group(category), null, information, detail, List.of());
+    }
+
+    /** The {@code cloud-alerts} group a finding's category is worded by; null (the default line) for none. */
+    static @Nullable String group(String category) {
+        String group = category.trim().toLowerCase(Locale.ROOT);
+        if (group.isEmpty()) return null;
+        // The service's client category is a modified client: impossible packets or a cheat's brand.
+        return group.equals("client") ? "protocol" : group;
     }
 
     /** Whether one more finding fits this minute; it is counted, when true. */

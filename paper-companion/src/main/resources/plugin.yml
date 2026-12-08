@@ -2,6 +2,7 @@ name: CultAC-Companion
 version: ${version}
 main: ac.cult.cultac.companion.CompanionPlugin
 api-version: '1.13'
+folia-supported: true
 load: STARTUP
 author: CultAC
 website: https://github.com/CultAC/CultAC

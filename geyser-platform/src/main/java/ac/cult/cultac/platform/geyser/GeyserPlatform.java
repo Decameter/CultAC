@@ -1,5 +1,6 @@
 package ac.cult.cultac.platform.geyser;
 
+import ac.cult.cultac.manager.sanction.ActiveMitigations;
 import ac.cult.cultac.CultAPI;
 import ac.cult.cultac.bedrock.bridge.GeyserBedrockBridgeRuntime;
 import ac.cult.cultac.bridge.protocol.BridgeMessage;
@@ -133,7 +134,11 @@ final class GeyserPlatform implements PlatformLoader {
             @Override
             public void onReady(BridgeSession session) {
                 var player = CultAPI.INSTANCE.getPlayerDataManager().getPlayer(session.playerId());
-                if (player != null) player.runSafely(player.punishmentManager::deliverWaiting);
+                if (player != null) {
+                    player.runSafely(player.punishmentManager::deliverWaiting);
+                    // A new backend session: the mitigations in force go to the backend the player is on now.
+                    player.runSafely(() -> ActiveMitigations.get().resend(player));
+                }
             }
 
             @Override

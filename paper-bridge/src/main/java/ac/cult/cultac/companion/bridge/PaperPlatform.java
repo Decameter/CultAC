@@ -4,7 +4,7 @@ import ac.cult.cultac.bridge.protocol.BridgeMessage.BackendName;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.CloudFacts;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.PlayerFacts;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Ready;
-import ac.cult.cultac.companion.MainThread;
+import ac.cult.cultac.companion.Scheduling;
 import io.papermc.paper.configuration.GlobalConfiguration;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -34,7 +34,14 @@ final class PaperPlatform implements BridgePlatform {
 
     @Override
     public void runMain(Runnable task) {
-        MainThread.runMain(plugin, task);
+        Scheduling.runGlobal(plugin, task);
+    }
+
+    @Override
+    public void runFor(UUID player, Runnable task) {
+        Player online = Bukkit.getPlayer(player);
+        if (online == null) runMain(task);
+        else Scheduling.runFor(plugin, online, task, () -> runMain(task));
     }
 
     @Override

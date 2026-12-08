@@ -1,5 +1,7 @@
 package ac.cult.cultac.companion.bridge;
 
+import ac.cult.cultac.bridge.protocol.ServerCapability;
+import ac.cult.cultac.companion.Scheduling;
 import io.netty.channel.Channel;
 import java.lang.invoke.MethodHandles;
 import java.util.UUID;
@@ -8,7 +10,6 @@ import java.util.logging.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.Plugin;
-import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.Nullable;
 
 /**
@@ -48,19 +49,24 @@ public final class PaperBridge {
     private final BridgeInjector injector;
     private final BridgeListener listener;
     private final TickMarkers markers;
-    private final BukkitTask ticker;
+    private final HitMitigations mitigations;
+    private final Scheduling.Handle ticker;
 
     private PaperBridge(Plugin plugin, BridgeService service, boolean everyConnection) {
         this.service = service;
         service.addHandler(new ServerActions(plugin, service));
-        markers = new TickMarkers();
+        mitigations = new HitMitigations();
+        service.addHandler(mitigations);
+        service.addCapabilities(ServerCapability.MITIGATIONS.flag());
+        markers = new TickMarkers(plugin);
         service.addHandler(markers);
         injector = new BridgeInjector(service);
         if (everyConnection) injector.install();
         listener = new BridgeListener(service);
         Bukkit.getPluginManager().registerEvents(listener, plugin);
         Bukkit.getPluginManager().registerEvents(markers, plugin);
-        ticker = Bukkit.getScheduler().runTaskTimer(plugin, new BridgeTicker(service), 20L, 20L);
+        Bukkit.getPluginManager().registerEvents(mitigations, plugin);
+        ticker = Scheduling.runGlobalTimer(plugin, new BridgeTicker(service), 20L, 20L);
     }
 
     /**
@@ -100,6 +106,7 @@ public final class PaperBridge {
         ticker.cancel();
         HandlerList.unregisterAll(listener);
         HandlerList.unregisterAll(markers);
+        HandlerList.unregisterAll(mitigations);
         injector.uninstall();
     }
 }

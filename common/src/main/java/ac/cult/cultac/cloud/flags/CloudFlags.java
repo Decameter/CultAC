@@ -1,21 +1,26 @@
 package ac.cult.cultac.cloud.flags;
 
 import ac.cult.cultac.CultAPI;
+import ac.cult.cultac.checks.impl.cloud.CloudAlert;
 import ac.cult.cultac.checks.impl.cloud.CloudFlagCheck;
 import ac.cult.cultac.cloud.CloudHttp;
 import ac.cult.cultac.cloud.CloudSettings;
 import ac.cult.cultac.cloud.Generation;
 import ac.cult.cultac.cloud.LeasedJobs;
 import ac.cult.cultac.cloud.Pace;
+import ac.cult.cultac.manager.sanction.Sanction;
 import ac.cult.cultac.player.CultPlayer;
 import ac.cult.cultac.utils.anticheat.LogThrottle;
 import ac.cult.cultac.utils.anticheat.LogUtil;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import io.netty.util.concurrent.EventExecutor;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -53,10 +58,19 @@ public final class CloudFlags extends LeasedJobs<CloudFlags.Flag> {
     static final int MAX_PER_PLAYER_HOUR = 32;
     /** Flags claimed per player this hour, across reloads. */
     private static final Pace<UUID> PACE = new Pace<>(3_600_000, MAX_PER_PLAYER_HOUR);
+
     private static final Kind KIND = new Kind("Cloud flags", "cloud-flags", "flags", "flag");
 
-    /** One pending flag: its id, the player and the flag's check name. */
-    public record Flag(String id, UUID player, String flag) {}
+    /**
+     * One pending flag: its id, the player, the flag's check name and what the service said about it; null when it
+     * said nothing, as a service from before flags carried it.
+     */
+    public record Flag(
+            String id, UUID player, String flag, @Nullable CloudAlert alert) {
+        public Flag(String id, UUID player, String flag) {
+            this(id, player, flag, null);
+        }
+    }
 
     /** Where flags are raised: whether a player is connected here, and their check on their packet thread. */
     interface Host {
@@ -176,7 +190,7 @@ public final class CloudFlags extends LeasedJobs<CloudFlags.Flag> {
                             return;
                         }
                         try {
-                            refused.set(!check.raise());
+                            refused.set(!check.raise(flag.alert()));
                             raised.complete(true);
                         } catch (RuntimeException failure) {
                             raised.completeExceptionally(failure);
@@ -217,7 +231,45 @@ public final class CloudFlags extends LeasedJobs<CloudFlags.Flag> {
                 || player == null
                 || !ID.matcher(player).matches()
                 || name == null) return null;
-        return new Flag(id, UUID.fromString(player), name);
+        return new Flag(id, UUID.fromString(player), name, alert(flag));
+    }
+
+    /** What the service said about a flag; null when it said nothing of it. */
+    static @Nullable CloudAlert alert(JsonObject flag) {
+        CloudAlert alert = new CloudAlert(
+                text(flag, "check"),
+                text(flag, "group"),
+                text(flag, "label"),
+                text(flag, "information"),
+                text(flag, "debug"),
+                actions(flag));
+        boolean said = alert.check() != null
+                || alert.group() != null
+                || alert.label() != null
+                || alert.debug() != null
+                || !alert.actions().isEmpty();
+        return said ? alert : null;
+    }
+
+    /** The most actions one flag runs. */
+    static final int MAX_ACTIONS = 8;
+
+    /** The actions a flag asks for, as punishments.yml writes them; one this version cannot read is left out. */
+    static List<Sanction> actions(JsonObject flag) {
+        JsonElement listed = flag.get("actions");
+        if (listed == null || !listed.isJsonArray()) return List.of();
+        List<Sanction> actions = new ArrayList<>();
+        for (JsonElement item : listed.getAsJsonArray()) {
+            if (actions.size() >= MAX_ACTIONS) break;
+            Sanction action = item.isJsonPrimitive() ? Sanction.parse(item.getAsString()) : null;
+            if (action != null) {
+                actions.add(action);
+            } else {
+                LogUtil.warn("Cloud flags: the cloud service asked for an action this version does not know: "
+                        + LogThrottle.oneLine(item.toString(), MAX_NAME));
+            }
+        }
+        return actions;
     }
 
     /** The running platform: a player is online here while CultAC tracks them on a connection this instance holds. */

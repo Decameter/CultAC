@@ -277,6 +277,19 @@ cloud:
     temp-command: ""
     # The most panel bans this server claims a minute; the rest run in the minutes after.
     max-per-minute: 300
+  # The commands behind [kick], [ban] and [schedule-ban], in punishments.yml and in the cloud's flags (a Guard check
+  # asks for them with ban(), scheduleBan() or kick()). They run as console, the same kick or ban once a minute per
+  # player at most, never in observe-only mode or while the player's punishments are paused. Empty runs nothing.
+  # Placeholders: %player% %uuid% %server% %label% (such as Shield Break) %cloud_check% (such as shield.a) %group%
+  # (such as combat) %reason%. A scheduled ban waits a random time in ban-delay ("15m-45m", or one time such as
+  # "30m") unless it names its own, survives restarts in scheduled-bans.json, and runs even if the player left.
+  # [mitigate:damage-reduction 15% 5m] and [mitigate:hit-cancel 25% 10m] handicap the player's hits on backends running
+  # the CultAC companion, on every server they move to while it lasts; they need no command.
+  punishments:
+    kick: ""
+    ban: ""
+    reason: "Unfair Advantage"
+    ban-delay: "15m-45m"
 
 # Lets staff commands, tab completion and alerts work across all of your proxies and servers.
 # Setup guide: docs/network.md in CultAC's source. /cult reload applies changes.

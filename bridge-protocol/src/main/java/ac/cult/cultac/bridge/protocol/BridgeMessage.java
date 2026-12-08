@@ -189,6 +189,22 @@ public sealed interface BridgeMessage {
         }
     }
 
+    /**
+     * Handicaps the player's hits on the backend for {@code durationMillis} from now: {@link #DAMAGE_REDUCTION} takes
+     * {@code amount} (0 to 1) of the damage off each hit, {@link #HIT_CANCEL} cancels each hit with chance {@code
+     * amount}. A later frame of the same kind replaces it; a duration of 0 lifts it.
+     */
+    record Mitigate(int kind, float amount, long durationMillis) implements BridgeMessage {
+        public static final int TYPE = 0x29;
+        public static final int DAMAGE_REDUCTION = 0;
+        public static final int HIT_CANCEL = 1;
+
+        @Override
+        public int type() {
+            return TYPE;
+        }
+    }
+
     /** Ends the active use only while the player uses an item of type {@code itemKey} in {@code hand}. */
     record ClearActiveItem(int hand, String itemKey) implements BridgeMessage {
         public static final int TYPE = 0x0C;

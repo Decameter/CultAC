@@ -62,6 +62,7 @@ class BridgeCodecTest {
                 new PlayerFacts(orderedSettings("max-no-damage-ticks", "20", "combat-mode", "1.9", "é", "")),
                 new BackendName("Vk4817"),
                 new Marker(Integer.MIN_VALUE),
+                new BridgeMessage.Mitigate(BridgeMessage.Mitigate.DAMAGE_REDUCTION, 0.15f, 300_000L),
                 new ClearActiveItem(ClearActiveItem.OFF_HAND, "minecraft:shield"),
                 new SetGameMode(SetGameMode.SPECTATOR),
                 new Teleport(7, new UUID(3L, -4L), -1.5e7, 320.25, Double.MIN_VALUE, -180f, 90f),

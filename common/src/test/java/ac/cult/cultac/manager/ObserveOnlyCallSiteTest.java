@@ -178,6 +178,8 @@ class ObserveOnlyCallSiteTest {
             manager/player/setback/CorrectionSender.java#sendSetback(SetBackData,boolean,boolean) sendSetback
             manager/player/setback/CorrectionSender.java#sendSetback(SetBackData,boolean,boolean,SetbackReason,String,Check) sendSetback
             manager/player/setback/SetbackPolicy.java#blockMovementsUntilResync(boolean,boolean,boolean,PredictionResult,SetbackReason,String,Check) sendSetback
+            [] applies only the mitigations the proxy sent; Sanctions and ActiveMitigations send none in observe-only
+            companion/bridge/HitMitigations.java#onDamage(EntityDamageByEntityEvent) setCancelled
             [] needs a Bedrock vehicle setback in flight; observe-only sends none and drops it when it starts
             manager/player/setback/VehicleTeleportTracker.java#transferBedrockVehicleSetback(int) sendDismounted
             [reachesServer(] CheckManagerListener.reachesServer(PacketReceiveEvent) is true in observe-only
@@ -400,7 +402,8 @@ class ObserveOnlyCallSiteTest {
             companion/bridge/VanillaActions.java#onMessage(CompanionSession,BridgeMessage) setGameMode
             platform/geyser/GeyserServer.java#applyValidationBlock(PlatformPlayer,int,int,int,String,Runnable) applyValidationBlock
             platform/velocity/VelocityServer.java#applyValidationBlock(PlatformPlayer,int,int,int,String,Runnable) applyValidationBlock
-            companion/bridge/ServerActions.java#onMessage(CompanionSession,BridgeMessage) teleportAsync x2
+            companion/bridge/ServerActions.java#onMessage(CompanionSession,BridgeMessage) teleportAsync
+            companion/bridge/ServerActions.java#teleportTo(Player,UUID) teleportAsync x2
             companion/bridge/ServerActions.java#validationBlock(Player,ValidationBlock) sendBlockChange
             companion/bridge/ServerActions.java#validationBlock(Player,ValidationBlock) setBlockData
             [] closes an HTTP connection

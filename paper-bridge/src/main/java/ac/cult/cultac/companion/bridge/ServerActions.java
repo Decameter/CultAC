@@ -11,6 +11,8 @@ import ac.cult.cultac.bridge.protocol.BridgeMessage.SetGameMode;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Teleport;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.TeleportToPlayer;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.ValidationBlock;
+import ac.cult.cultac.companion.Scheduling;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -26,7 +28,10 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
-/** Performs the proxy's server actions on the main thread; every request is answered with a RESULT. */
+/**
+ * Performs the proxy's server actions on the main thread (Folia: the player's region, and the global region for
+ * console commands); every request is answered with a RESULT.
+ */
 final class ServerActions implements CompanionMessageHandler {
     private final Plugin plugin;
     private final BridgeService service;
@@ -57,12 +62,7 @@ final class ServerActions implements CompanionMessageHandler {
                                     world, teleport.x(), teleport.y(), teleport.z(), teleport.yaw(), teleport.pitch()));
                 });
             case TeleportToPlayer teleport ->
-                request(session, teleport.requestId(), player -> {
-                    Player target = Bukkit.getPlayer(teleport.target());
-                    return target == null
-                            ? CompletableFuture.completedFuture(false)
-                            : player.teleportAsync(target.getLocation());
-                });
+                request(session, teleport.requestId(), player -> teleportTo(player, teleport.target()));
             case ValidationBlock block -> request(session, block.requestId(), player -> validationBlock(player, block));
             case ConsoleExec exec -> consoleExec(session, exec);
             case PlayerState query -> playerState(session, query);
@@ -81,12 +81,35 @@ final class ServerActions implements CompanionMessageHandler {
     }
 
     private void act(CompanionSession session, Consumer<Player> action) {
-        Bukkit.getScheduler().runTask(plugin, () -> perform(session, action));
+        onPlayer(session, player -> perform(player, action), () -> {});
+    }
+
+    /**
+     * Runs {@code task} next tick where the session's player may be touched; {@code gone} instead when the player is
+     * offline by then.
+     */
+    private void onPlayer(CompanionSession session, Consumer<Player> task, Runnable gone) {
+        if (!(session.player() instanceof Player player)) {
+            gone.run();
+            return;
+        }
+        Scheduling.runForNextTick(
+                plugin,
+                player,
+                () -> {
+                    if (player.isOnline()) task.accept(player);
+                    else gone.run();
+                },
+                gone);
     }
 
     private void perform(CompanionSession session, Consumer<Player> action) {
         Player player = (Player) session.player();
-        if (player == null || !player.isOnline()) return;
+        if (player != null) perform(player, action);
+    }
+
+    private void perform(Player player, Consumer<Player> action) {
+        if (!player.isOnline()) return;
         try {
             action.accept(player);
         } catch (Throwable failure) {
@@ -95,30 +118,33 @@ final class ServerActions implements CompanionMessageHandler {
     }
 
     private void request(CompanionSession session, int requestId, Function<Player, CompletableFuture<Boolean>> action) {
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            Player player = (Player) session.player();
-            if (player == null || !player.isOnline()) {
-                session.send(new Result(requestId, false));
-                return;
-            }
-            CompletableFuture<Boolean> outcome;
-            try {
-                outcome = action.apply(player);
-            } catch (Throwable failure) {
-                service.logger().log(Level.WARNING, "Bridge request failed for " + player.getName(), failure);
-                session.send(new Result(requestId, false));
-                return;
-            }
-            outcome.whenComplete((success, failure) -> {
-                if (failure != null)
-                    service.logger().log(Level.WARNING, "Bridge request failed for " + player.getName(), failure);
-                session.send(new Result(requestId, failure == null && Boolean.TRUE.equals(success)));
-            });
-        });
+        onPlayer(
+                session,
+                player -> {
+                    CompletableFuture<Boolean> outcome;
+                    try {
+                        outcome = action.apply(player);
+                    } catch (Throwable failure) {
+                        service.logger().log(Level.WARNING, "Bridge request failed for " + player.getName(), failure);
+                        session.send(new Result(requestId, false));
+                        return;
+                    }
+                    outcome.whenComplete((success, failure) -> {
+                        if (failure != null)
+                            service.logger()
+                                    .log(Level.WARNING, "Bridge request failed for " + player.getName(), failure);
+                        session.send(new Result(requestId, failure == null && Boolean.TRUE.equals(success)));
+                    });
+                },
+                () -> session.send(new Result(requestId, false)));
     }
 
     private void consoleExec(CompanionSession session, ConsoleExec exec) {
-        Bukkit.getScheduler().runTask(plugin, () -> {
+        if (!plugin.isEnabled()) {
+            session.send(new Result(exec.requestId(), false));
+            return;
+        }
+        Scheduling.runGlobalNextTick(plugin, () -> {
             boolean success;
             try {
                 success = Bukkit.dispatchCommand(Bukkit.getConsoleSender(), exec.command());
@@ -131,22 +157,49 @@ final class ServerActions implements CompanionMessageHandler {
     }
 
     private void playerState(CompanionSession session, PlayerState query) {
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            Player player = (Player) session.player();
-            if (player == null || !player.isOnline()) {
-                session.send(new Result(query.requestId(), false));
-                return;
-            }
-            PlayerStateResult state;
-            try {
-                state = state(query.requestId(), player.getGameMode(), player.getLocation());
-            } catch (Throwable failure) {
-                service.logger().log(Level.WARNING, "Bridge state query failed for " + player.getName(), failure);
-                session.send(new Result(query.requestId(), false));
-                return;
-            }
-            session.send(state);
-        });
+        onPlayer(
+                session,
+                player -> {
+                    PlayerStateResult state;
+                    try {
+                        state = state(query.requestId(), player.getGameMode(), player.getLocation());
+                    } catch (Throwable failure) {
+                        service.logger()
+                                .log(Level.WARNING, "Bridge state query failed for " + player.getName(), failure);
+                        session.send(new Result(query.requestId(), false));
+                        return;
+                    }
+                    session.send(state);
+                },
+                () -> session.send(new Result(query.requestId(), false)));
+    }
+
+    /**
+     * Teleports {@code player} to where {@code targetId} stands. On Folia the target may tick on another region: its
+     * region reads the location, then the player's starts the teleport.
+     */
+    private CompletableFuture<Boolean> teleportTo(Player player, UUID targetId) {
+        Player target = Bukkit.getPlayer(targetId);
+        if (target == null) return CompletableFuture.completedFuture(false);
+        if (Scheduling.owns(target)) return player.teleportAsync(target.getLocation());
+        CompletableFuture<Boolean> done = new CompletableFuture<>();
+        Runnable gone = () -> done.complete(false);
+        Scheduling.runFor(
+                plugin,
+                target,
+                () -> {
+                    Location there = target.getLocation();
+                    Scheduling.runFor(
+                            plugin,
+                            player,
+                            () -> player.teleportAsync(there).whenComplete((success, failure) -> {
+                                if (failure != null) done.completeExceptionally(failure);
+                                else done.complete(Boolean.TRUE.equals(success));
+                            }),
+                            gone);
+                },
+                gone);
+        return done;
     }
 
     private static boolean usingMatching(Player player, ClearActiveItem clear) {
@@ -207,7 +260,8 @@ final class ServerActions implements CompanionMessageHandler {
         }
         player.sendBlockChange(location, data);
         CompletableFuture<Boolean> applied = new CompletableFuture<>();
-        Bukkit.getScheduler().runTaskLater(plugin, () -> applied.complete(true), 2L);
+        Runnable done = () -> applied.complete(true);
+        Scheduling.runForLater(plugin, player, done, done, 2L);
         return applied;
     }
 }

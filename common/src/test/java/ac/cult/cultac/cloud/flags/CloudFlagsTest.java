@@ -99,7 +99,7 @@ class CloudFlagsTest {
             if (leaving.contains(player)) return false;
             raised.add(new Raised(player, type));
             CloudFlagCheck check = mock(type);
-            when(check.raise()).thenReturn(!refusing.contains(player));
+            when(check.raise(org.mockito.ArgumentMatchers.any())).thenReturn(!refusing.contains(player));
             if (departing.contains(player)) online.remove(player);
             flag.accept(check);
             return true;
@@ -257,7 +257,8 @@ class CloudFlagsTest {
         CloudFlags flags = flags();
 
         flags.pollOnce().get(5, TimeUnit.SECONDS);
-        assertEquals(Set.of(new Raised(PLAYER, CloudCombat.class), new Raised(OTHER, CloudCombat.class)),
+        assertEquals(
+                Set.of(new Raised(PLAYER, CloudCombat.class), new Raised(OTHER, CloudCombat.class)),
                 Set.copyOf(raised));
 
         clock.set(3_599_000);

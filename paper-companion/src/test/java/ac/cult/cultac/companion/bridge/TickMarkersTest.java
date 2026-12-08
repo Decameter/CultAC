@@ -12,7 +12,7 @@ import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 
 class TickMarkersTest {
-    private final TickMarkers markers = new TickMarkers();
+    private final TickMarkers markers = new TickMarkers(null);
 
     @Test
     void answersAtTheEndOfTheTickThatReachedTheMarker() {

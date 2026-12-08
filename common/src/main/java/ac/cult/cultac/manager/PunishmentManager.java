@@ -3,9 +3,14 @@ package ac.cult.cultac.manager;
 import ac.cult.cultac.CultAPI;
 import ac.cult.cultac.checks.Check;
 import ac.cult.cultac.checks.CheckNames;
+import ac.cult.cultac.checks.impl.cloud.CloudAlert;
+import ac.cult.cultac.checks.impl.cloud.CloudAlertFormat;
+import ac.cult.cultac.checks.impl.cloud.CloudFlagLog;
 import ac.cult.cultac.manager.AlertManagerImpl.Recipients;
 import ac.cult.cultac.manager.PunishmentLedger.GroupState;
 import ac.cult.cultac.manager.config.EnglishDefaults;
+import ac.cult.cultac.manager.sanction.Sanction;
+import ac.cult.cultac.manager.sanction.Sanctions;
 import ac.cult.cultac.platform.api.PlatformServer;
 import ac.cult.cultac.player.CultPlayer;
 import ac.cult.cultac.runtime.RuntimeEnvironment;
@@ -24,7 +29,7 @@ import org.jetbrains.annotations.Nullable;
 public class PunishmentManager implements ConfigReloadable {
     private static final CommandExecuteEvent.Channel COMMAND_CHANNEL =
             CultAPI.INSTANCE.getEventBus().get(CommandExecuteEvent.class);
-    static final Set<String> BUILTIN_ACTIONS = Set.of("[webhook]", "[log]", "[proxy]", "[alert]");
+    static final Set<String> BUILTIN_ACTIONS = Set.of("[webhook]", "[log]", "[proxy]", "[alert]", "[console]");
     private final CultPlayer player;
     private final LongSupplier clock;
     private final PunishmentLedger ledger;
@@ -39,6 +44,7 @@ public class PunishmentManager implements ConfigReloadable {
     private String alertString;
     private boolean testMode;
     private String proxyAlertString = "";
+    private CloudAlertFormat cloudAlerts = CloudAlertFormat.DEFAULTS;
 
     public PunishmentManager(CultPlayer player) {
         this(player, System::currentTimeMillis, PunishmentLedger.INSTANCE);
@@ -86,6 +92,7 @@ public class PunishmentManager implements ConfigReloadable {
         experimentalSymbol = config.getStringElse("experimental-symbol", "*");
 
         alertString = config.getStringElse("alerts-format", EnglishDefaults.string("messages", "alerts-format"));
+        cloudAlerts = CloudAlertFormat.read(config);
 
         testMode = config.getBooleanElse("test-mode", false);
 
@@ -113,6 +120,11 @@ public class PunishmentManager implements ConfigReloadable {
             for (PunishmentRules.Group rule : rules.groups()) {
                 List<ParsedCommand> parsed = new ArrayList<>();
                 for (PunishmentRules.Command command : rule.commands()) {
+                    if (Sanction.looksLike(command.command()) && Sanction.parse(command.command()) == null) {
+                        LogUtil.warn("punishments.yml: " + command.command() + " is not a sanction CultAC can read;"
+                                + " write [kick], [ban], [schedule-ban], [schedule-ban 30m] or"
+                                + " [mitigate:damage-reduction 15% 5m]");
+                    }
                     parsed.add(new ParsedCommand(
                             command.threshold(),
                             command.interval(),
@@ -211,10 +223,23 @@ public class PunishmentManager implements ConfigReloadable {
      * MessageUtil#miniMessage} when {@code asText}; {@code verbose} is rendered only for a %verbose% in it.
      */
     private String replaceAlertPlaceholders(
-            PunishGroup group, ParsedCommand command, int vl, Check check, Supplier<String> verbose, boolean asText) {
-        String original = command.alertFormat != null
-                ? command.alertFormat
-                : command.command.replace("[alert]", alertString).replace("[proxy]", proxyAlertString);
+            PunishGroup group,
+            ParsedCommand command,
+            int vl,
+            Check check,
+            Supplier<String> verbose,
+            boolean asText,
+            @Nullable CloudAlert cloud) {
+        // A cloud flag's plain [alert] reads as its group's cloud-alerts line.
+        String cloudLine = cloud != null && command.command.equals("[alert]") ? cloudAlerts.format(cloud) : null;
+        String original = cloudLine != null
+                ? cloudLine
+                : command.alertFormat != null
+                        ? command.alertFormat
+                        : command.command
+                                .replace("[alert]", alertString)
+                                .replace("[console]", alertString)
+                                .replace("[proxy]", proxyAlertString);
         if (original.contains("%group_flags%")) original = original.replace("%group_flags%", groupFlags(group));
         String filled = original.replace("%check_name%", check.getDisplayName())
                 .replace("%experimental%", check.isExperimental() ? experimentalSymbol : "")
@@ -266,6 +291,15 @@ public class PunishmentManager implements ConfigReloadable {
      */
     public boolean handleAlert(CultPlayer player, Supplier<String> verbose, Supplier<String> logVerbose, Check check) {
         boolean sentDebug = false;
+        // What the cloud service said about a cloud flag rides on its verbose.
+        CloudAlert cloud = verbose instanceof CloudAlert alert ? alert : null;
+        if (cloud != null) {
+            try {
+                CloudFlagLog.flagged(player, check, cloud);
+            } catch (RuntimeException | LinkageError e) {
+                LogUtil.warn("Cloud flag actions failed", e);
+            }
+        }
 
         // Check commands
         for (PunishGroup group : groups) {
@@ -285,7 +319,8 @@ public class PunishmentManager implements ConfigReloadable {
                             && CultAPI.INSTANCE.getAlertManager().hasVerboseListeners(player)) {
                         sentDebug = true;
                         try {
-                            String listenerCmd = replaceAlertPlaceholders(group, command, vl, check, verbose, true);
+                            String listenerCmd =
+                                    replaceAlertPlaceholders(group, command, vl, check, verbose, true, cloud);
                             verboseListeners = CultAPI.INSTANCE
                                     .getAlertManager()
                                     .sendVerbose(
@@ -313,7 +348,7 @@ public class PunishmentManager implements ConfigReloadable {
                         boolean canceled = false;
                         if (!builtin || !COMMAND_CHANNEL.isEmpty()) {
                             try {
-                                cmd = replaceAlertPlaceholders(group, command, vl, check, shown, false);
+                                cmd = replaceAlertPlaceholders(group, command, vl, check, shown, false, cloud);
                                 canceled = COMMAND_CHANNEL.fire(
                                         RuntimeEnvironment.outwardUser(player),
                                         RuntimeEnvironment.outwardCheck(check),
@@ -352,13 +387,20 @@ public class PunishmentManager implements ConfigReloadable {
                                 case "[proxy]" ->
                                     CultAPI.INSTANCE
                                             .getAlertManager()
-                                            .forwardAlert(MessageUtil.relayed(MessageUtil.miniMessage(
-                                                    replaceAlertPlaceholders(group, command, vl, check, shown, true))));
+                                            .forwardAlert(MessageUtil.relayed(
+                                                    MessageUtil.miniMessage(replaceAlertPlaceholders(
+                                                            group, command, vl, check, shown, true, cloud))));
+                                // The alert line, to the console only: no staff member sees it.
+                                case "[console]" ->
+                                    CultAPI.INSTANCE
+                                            .getAlertManager()
+                                            .sendToConsole(MessageUtil.miniMessage(replaceAlertPlaceholders(
+                                                    group, command, vl, check, shown, true, cloud)));
                                 case "[alert]" -> {
                                     sentDebug = true;
                                     Component message = CheckNameLink.link(
-                                            MessageUtil.miniMessage(
-                                                    replaceAlertPlaceholders(group, command, vl, check, shown, true)),
+                                            MessageUtil.miniMessage(replaceAlertPlaceholders(
+                                                    group, command, vl, check, shown, true, cloud)),
                                             check);
                                     if (testMode) { // secret test mode
                                         if (verboseListeners == null
@@ -370,6 +412,15 @@ public class PunishmentManager implements ConfigReloadable {
                                     }
                                 }
                                 default -> {
+                                    // [kick], [ban], [schedule-ban] and [mitigate:...] run here, not as console lines.
+                                    if (Sanction.looksLike(command.command)) {
+                                        if (!handedOver) settle(group, command, null, true);
+                                        handedOver = true;
+                                        Sanction sanction = Sanction.parse(command.command);
+                                        if (sanction != null)
+                                            Sanctions.run(player, check, sanction, Sanctions.Source.of(check));
+                                        continue;
+                                    }
                                     double violations = check.getViolations();
                                     // Only where the platform hands it on, such as to a backend plugin.
                                     String renderedVerbose = CultAPI.INSTANCE

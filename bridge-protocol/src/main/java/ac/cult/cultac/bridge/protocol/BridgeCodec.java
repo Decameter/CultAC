@@ -8,6 +8,7 @@ import ac.cult.cultac.bridge.protocol.BridgeMessage.Challenge;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.CheckCatalog;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.CheckInfo;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.ClearActiveItem;
+import ac.cult.cultac.bridge.protocol.BridgeMessage.Mitigate;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.ClientMod;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.ClientMods;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Close;
@@ -143,6 +144,11 @@ public final class BridgeCodec {
             case PlayerFacts m -> writeSettings(out, m.settings());
             case BackendName m -> writeString(out, m.name());
             case Marker m -> out.writeInt(m.marker());
+            case Mitigate m -> {
+                writeU8(out, m.kind());
+                out.writeFloat(m.amount());
+                out.writeLong(m.durationMillis());
+            }
             case ClearActiveItem m -> {
                 writeU8(out, m.hand());
                 writeString(out, m.itemKey());
@@ -318,6 +324,7 @@ public final class BridgeCodec {
             case PlayerFacts.TYPE -> new PlayerFacts(readSettings(in));
             case BackendName.TYPE -> new BackendName(readString(in));
             case Marker.TYPE -> new Marker(in.readInt());
+            case Mitigate.TYPE -> new Mitigate(in.readUnsignedByte(), in.readFloat(), in.readLong());
             case ClearActiveItem.TYPE -> new ClearActiveItem(in.readUnsignedByte(), readString(in));
             case SetGameMode.TYPE -> new SetGameMode(in.readUnsignedByte());
             case Teleport.TYPE ->

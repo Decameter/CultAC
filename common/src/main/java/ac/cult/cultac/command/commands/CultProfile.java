@@ -7,6 +7,7 @@ import ac.cult.cultac.command.ShownNames;
 import ac.cult.cultac.command.ShownNames.Match;
 import ac.cult.cultac.command.render.HistoryComponentRenderer;
 import ac.cult.cultac.manager.datastore.DataStoreLifecycle;
+import ac.cult.cultac.manager.sanction.SanctionStatus;
 import ac.cult.cultac.platform.api.manager.cloud.CloudPlatformCommandArguments;
 import ac.cult.cultac.platform.api.player.PlatformPlayer;
 import ac.cult.cultac.platform.api.sender.Sender;
@@ -86,8 +87,9 @@ public class CultProfile implements BuildableCommand {
     /** The profile lines of a player tracked by this instance. */
     public static List<Component> render(@NotNull CultPlayer cultPlayer) {
         List<Component> lines = new ArrayList<>();
+        UUID uuid = cultPlayer.getUniqueId();
         for (String message : CultAPI.INSTANCE.getConfigManager().getConfig().getStringList("profile")) {
-            final Component component = MessageUtil.miniMessage(message);
+            final Component component = MessageUtil.miniMessage(withSanctions(message, uuid));
             lines.add(MessageUtil.replacePlaceholders(cultPlayer, component));
             if (message.contains("%brand%") && !message.contains("%client_classification%")) {
                 lines.add(MessageUtil.replacePlaceholders(
@@ -102,11 +104,23 @@ public class CultProfile implements BuildableCommand {
         return lines;
     }
 
+    /** {@code line} with {@code %mitigations%} and {@code %scheduled_ban%} filled for {@code player} on this proxy. */
+    static String withSanctions(String line, @Nullable UUID player) {
+        if (line.contains("%mitigations%")) line = line.replace("%mitigations%", SanctionStatus.mitigations(player));
+        if (line.contains("%scheduled_ban%")) {
+            line = line.replace(
+                    "%scheduled_ban%", SanctionStatus.scheduledBan(player, HistoryComponentRenderer::mmSafe));
+        }
+        return line;
+    }
+
     /** The last session the datastore holds. */
     private void sendStored(Sender sender, String target) {
         SessionSummary session = null;
+        UUID uuid = null;
         try {
-            session = lastSession(resolveUuid(target));
+            uuid = resolveUuid(target);
+            session = lastSession(uuid);
         } catch (Exception ignored) {
             // Shown below as unknown.
         }
@@ -131,7 +145,7 @@ public class CultProfile implements BuildableCommand {
                 "timeago", HistoryComponentRenderer.formatDuration(Math.max(0, System.currentTimeMillis() - seen)));
         List<String> template = CultAPI.INSTANCE.getConfigManager().getConfig().getStringList("profile-stored");
         if (template.isEmpty()) template = DEFAULT_STORED;
-        for (String line : template) sender.sendMessage(format(line, values));
+        for (String line : template) sender.sendMessage(format(withSanctions(line, uuid), values));
     }
 
     private static final List<String> DEFAULT_STORED = List.of(
@@ -142,6 +156,8 @@ public class CultProfile implements BuildableCommand {
             "&bVersion: &f%version%",
             "&bClient Brand: &f%brand%",
             "&bLast seen: &f%timeago% ago",
+            "&bMitigations: &f%mitigations%",
+            "&bScheduled Ban: &f%scheduled_ban%",
             "&7======================");
 
     private static @Nullable UUID resolveUuid(String name) throws Exception {

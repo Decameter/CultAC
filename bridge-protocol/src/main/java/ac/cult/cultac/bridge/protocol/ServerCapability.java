@@ -22,7 +22,9 @@ public enum ServerCapability {
     /** Answers MODS_REQUEST with the player's Lunar Client mods from Apollo. */
     APOLLO_MODS(13),
     /** Sends BACKEND_NAME with the player's profile name on the backend, after READY and whenever it changes. */
-    BACKEND_NAME(14);
+    BACKEND_NAME(14),
+    /** Applies MITIGATE frames to the player's hits on the backend: less damage, or hits cancelled. */
+    MITIGATIONS(15);
 
     private final int bit;
 

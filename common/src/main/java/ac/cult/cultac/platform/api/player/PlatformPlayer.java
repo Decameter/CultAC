@@ -1,5 +1,6 @@
 package ac.cult.cultac.platform.api.player;
 
+import ac.cult.cultac.bridge.protocol.BridgeMessage;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.ClientMods;
 import ac.cult.cultac.bridge.protocol.ServerCapability;
 import ac.cult.cultac.platform.api.ServerFacts;
@@ -66,6 +67,14 @@ public interface PlatformPlayer extends CultEntity, OfflinePlatformPlayer {
     void setGameMode(GameMode gameMode);
 
     void sendPluginMessage(String channelName, byte[] byteArray);
+
+    /**
+     * Sends {@code mitigation} to the CultAC companion on the player's backend, which applies it to the player's hits;
+     * false when no backend here takes mitigations.
+     */
+    default boolean mitigate(BridgeMessage.Mitigate mitigation) {
+        return false;
+    }
 
     /** The backend server this player is on behind a proxy; null on a server, or before the first backend. */
     default @Nullable String serverName() {

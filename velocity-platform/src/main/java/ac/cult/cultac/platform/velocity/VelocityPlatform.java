@@ -1,5 +1,6 @@
 package ac.cult.cultac.platform.velocity;
 
+import ac.cult.cultac.manager.sanction.ActiveMitigations;
 import ac.cult.cultac.CultAPI;
 import ac.cult.cultac.bedrock.bridge.GeyserBedrockBridgeRuntime;
 import ac.cult.cultac.bridge.protocol.BridgeMessage;
@@ -215,7 +216,11 @@ public final class VelocityPlatform implements PlatformLoader, AutoCloseable {
                 public void onReady(BridgeSession session) {
                     mirrorWorld(session.playerId(), session.worldUid());
                     var player = CultAPI.INSTANCE.getPlayerDataManager().getPlayer(session.playerId());
-                    if (player != null) player.runSafely(player.punishmentManager::deliverWaiting);
+                    if (player != null) {
+                        player.runSafely(player.punishmentManager::deliverWaiting);
+                        // A new backend session: the mitigations in force go to the backend the player is on now.
+                        player.runSafely(() -> ActiveMitigations.get().resend(player));
+                    }
                 }
 
                 @Override

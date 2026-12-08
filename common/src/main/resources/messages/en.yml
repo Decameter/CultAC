@@ -46,6 +46,26 @@ alerts-format: "%prefix% &f<click:run_command:'/%command% spectate %player%'><ho
 alerts-format-proxy: "%prefix% &f[&cproxy&f] &f<click:run_command:'/%command% spectate %player%'><hover:show_text:'&7Click to spectate %player%'>%player%</hover></click> &bfailed <hover:show_text:\"&b%check_name%%experimental%\n&8Description: &f%description%\">&f%check_name%%experimental%</hover> &f(x&c%vl%&f) &7%verbose%"
 # Sent by a punishments.yml [alert:alerts-format-suspected] command; same placeholders.
 alerts-format-suspected: "%prefix% &f<click:run_command:'/%command% spectate %player%'><hover:show_text:\"&7Click to spectate %player%\n&b%check_name%%experimental%\n&8%description%\">%player%</hover></click> &cis suspected of cheating!"
+# How a cloud flag's [alert] reads, by the group the cloud words its check by. %metadata% is metadata with the flag's
+# label (such as Shield Break). Every alert placeholder works, plus %label% %information% (what the check catches)
+# %debug% (the finding behind the flag) %group% %cloud_check% %actions%. staff-hover shows on hover, click runs on
+# click (empty: none). A group without a line uses default; a flag the cloud said nothing about uses alerts-format.
+cloud-alerts:
+  metadata: "<dark_gray>(%label%)</dark_gray>"
+  staff-hover:
+    - "<gray>Information: <red>%information%"
+    - "<gray>Debug: <red>%debug%"
+    - ""
+    - "<yellow>Click to teleport to %player%"
+  click: "/tp %player%"
+  checks:
+    protocol: "<color:#ff2424>Guard</color> <gray>></gray> <white>%player%</white> <dark_gray>(%server%)</dark_gray> <gray>has a suspicious game protocol. %metadata%"
+    combat: "<color:#ff2424>Guard</color> <gray>></gray> <white>%player%</white> <dark_gray>(%server%)</dark_gray> <gray>is fighting suspiciously. %metadata%"
+    aiming: "<color:#ff2424>Guard</color> <gray>></gray> <white>%player%</white> <dark_gray>(%server%)</dark_gray> <gray>is aiming suspiciously. %metadata%"
+    inventory: "<color:#ff2424>Guard</color> <gray>></gray> <white>%player%</white> <dark_gray>(%server%)</dark_gray> <gray>is interacting with their inventory suspiciously. %metadata%"
+    totem: "<color:#ff2424>Guard</color> <gray>></gray> <white>%player%</white> <dark_gray>(%server%)</dark_gray> <gray>is toteming suspiciously. %metadata%"
+    automation: "<color:#ff2424>Guard</color> <gray>></gray> <white>%player%</white> <dark_gray>(%server%)</dark_gray> <gray>is automating suspiciously. %metadata%"
+    default: "<color:#ff2424>Guard</color> <gray>></gray> <white>%player%</white> <dark_gray>(%server%)</dark_gray> <gray>was flagged by the cloud. %metadata%"
 experimental-symbol: "*"
 
 profile-client-classification: "&bClient Type: &f%client_classification%"
@@ -58,9 +78,11 @@ profile:
     - "&bHorizontal Sensitivity: &f%h_sensitivity%%"
     - "&bVertical Sensitivity: &f%v_sensitivity%%"
     - "&bFastMath Enabled: &f%fast_math%"
+    - "&bMitigations: &f%mitigations%"
+    - "&bScheduled Ban: &f%scheduled_ban%"
     - "&7======================"
 # /cult profile for a player this instance does not hold: the last stored session.
-# %player% %status% %server% %version% %brand% %timeago%
+# %player% %status% %server% %version% %brand% %timeago%; both profiles also take %mitigations% and %scheduled_ban%.
 profile-stored:
     - "&7======================"
     - "&bProfile for &f%player% &7(last session)"
@@ -69,7 +91,14 @@ profile-stored:
     - "&bVersion: &f%version%"
     - "&bClient Brand: &f%brand%"
     - "&bLast seen: &f%timeago% ago"
+    - "&bMitigations: &f%mitigations%"
+    - "&bScheduled Ban: &f%scheduled_ban%"
     - "&7======================"
+# %mitigations%: each mitigation in force on this proxy (%kind% %amount% %remaining%), or profile-sanction-none.
+profile-mitigation: "&f%kind% %amount% &7(%remaining% left)"
+# %scheduled_ban%: the ban this proxy has waiting for the player (%remaining% %reason%), or profile-sanction-none.
+profile-scheduled-ban: "&fin %remaining% &7(%reason%)"
+profile-sanction-none: "&7None"
 profile-unknown-player: "%prefix% &c%player% is not online on this instance and has no stored session."
 # /cult profile typed with the name a server lists the player under: %player% is the account, %shown% the typed name.
 profile-shown-as: "%prefix% &f%player% &7is shown as &f%shown%"

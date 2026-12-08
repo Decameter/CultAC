@@ -210,7 +210,7 @@ final class BridgeService implements CompanionBridge {
             return;
         }
         session.state = BridgeSession.AUTHENTICATED;
-        platform.runMain(() -> open(session));
+        platform.runFor(session.playerId(), () -> open(session));
     }
 
     /** Main thread; handlers see the session before READY goes out. */
@@ -273,11 +273,11 @@ final class BridgeService implements CompanionBridge {
     }
 
     /**
-     * Sends each player's facts and profile name when they differ from those last sent on their session. Main thread
-     * only.
+     * Sends each player's facts and profile name when they differ from those last sent on their session, each where
+     * its player may be touched ({@link BridgePlatform#runFor}). Main thread (Folia: global region).
      */
     void sendPlayerFacts() {
-        for (BridgeSession session : ready) sendPlayerFacts(session);
+        for (BridgeSession session : ready) platform.runFor(session.playerId(), () -> sendPlayerFacts(session));
     }
 
     void sendPlayerFacts(BridgeSession session) {
@@ -332,7 +332,7 @@ final class BridgeService implements CompanionBridge {
                 ready = shrunk;
             }
         }
-        platform.runMain(() -> notifyClosed(session));
+        platform.runFor(session.playerId(), () -> notifyClosed(session));
     }
 
     private void notifyClosed(BridgeSession session) {

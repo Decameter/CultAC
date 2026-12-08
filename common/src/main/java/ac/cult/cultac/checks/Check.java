@@ -275,6 +275,12 @@ public class Check extends CultProcessor implements AbstractCheck {
     }
 
     /**
+     * Verbose whose text is fixed when the flag is raised. A flag keeps the supplier itself all the way to its alert,
+     * so the alert can read what else it carries.
+     */
+    public interface FixedText extends Supplier<String> {}
+
+    /**
      * Records a violation and alerts, unless the check is exempt or a FlagEvent handler cancels the flag.
      *
      * <p>When the player's {@link FlagArbiter} defers the flag, this returns true at once and the violation,
@@ -541,6 +547,7 @@ public class Check extends CultProcessor implements AbstractCheck {
     }
 
     private static @NotNull Supplier<String> memoize(@NotNull Supplier<String> supplier) {
+        if (supplier instanceof FixedText) return supplier;
         return new Supplier<>() {
             private String value;
             private boolean computed;

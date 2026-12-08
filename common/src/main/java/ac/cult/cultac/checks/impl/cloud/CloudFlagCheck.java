@@ -8,8 +8,8 @@ import org.jetbrains.annotations.Nullable;
 
 /**
  * A broad category the cloud service flags a player under, named as the service names it, so the punishment groups
- * that select it act on its flags like on any check. A flag is one violation with empty verbose: these checks never
- * set back or cancel.
+ * that select it act on its flags like on any check. A flag is one violation whose verbose is what the service said
+ * about it ({@link CloudAlert}), empty when it said nothing: these checks never set back or cancel.
  */
 public abstract class CloudFlagCheck extends Check implements CheckListener {
     private static final Map<String, Class<? extends CloudFlagCheck>> BY_FLAG = Map.of(
@@ -29,6 +29,14 @@ public abstract class CloudFlagCheck extends Check implements CheckListener {
     /** One violation for a flag the service sent, on the player's packet thread. */
     public final boolean raise() {
         return flag();
+    }
+
+    /**
+     * One violation for a flag the service sent, on the player's packet thread, with what the service said about it:
+     * the alert words it by {@code alert}'s group and label, and its verbose is {@code alert}'s.
+     */
+    public final boolean raise(@Nullable CloudAlert alert) {
+        return alert == null ? flag() : flag(alert);
     }
 
     /** The check the service's flag id names; null for an id this version does not know. */

@@ -1,6 +1,7 @@
 package ac.cult.cultac.companion.apollo;
 
 import ac.cult.cultac.bridge.protocol.ServerCapability;
+import ac.cult.cultac.companion.Scheduling;
 import ac.cult.cultac.companion.bridge.CompanionBridge;
 import java.util.logging.Level;
 import org.bukkit.Bukkit;
@@ -22,7 +23,7 @@ public final class ApolloModule {
         if (!bridge.isEnabled() || Bukkit.getPluginManager().getPlugin(PLUGIN) == null) return;
         bridge.addCapabilities(ServerCapability.APOLLO_MODS.flag());
         // Apollo enables after this plugin; the first tick follows every plugin's enable and precedes any join.
-        Bukkit.getScheduler().runTask(plugin, () -> {
+        Scheduling.runGlobalNextTick(plugin, () -> {
             if (!Bukkit.getPluginManager().isPluginEnabled(PLUGIN)) {
                 plugin.getLogger().warning(PLUGIN + " did not enable; Lunar Client mods will not reach the proxy");
                 return;

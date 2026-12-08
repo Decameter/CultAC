@@ -13,6 +13,7 @@ import ac.cult.cultac.cloud.labels.LabelClient;
 import ac.cult.cultac.cloud.transport.CloudConnection;
 import ac.cult.cultac.cloud.transport.CloudConnections;
 import ac.cult.cultac.cloud.wire.IntakeWire;
+import ac.cult.cultac.manager.sanction.ScheduledBans;
 import ac.cult.cultac.platform.api.Platform;
 import ac.cult.cultac.player.CultPlayer;
 import ac.cult.cultac.utils.anticheat.LogUtil;
@@ -97,6 +98,7 @@ public final class CloudService {
         StaffBans.maxPerMinute(config.getIntElse("cloud.staff-ban.max-per-minute", StaffBans.DEFAULT_MAX_PER_MINUTE));
         StaffBans.configure(settings, StaffBans.Commands.read(config), ownId, proxy);
         CloudFlags.configure(settings, ownId);
+        ScheduledBans.get().start();
         CloudCapture.uplinks(UPLINKS);
         CloudCapture.uncaptured(UncapturedServers.of(config.getStringListElse("cloud.uncaptured-servers", List.of())));
         boolean on = UPLINKS.enabled();
@@ -211,8 +213,9 @@ public final class CloudService {
         Cloud cloud = player.checkManager.getCheck(Cloud.class);
         if (cloud == null) return;
         String checkId = CommandText.shown(event.checkId());
+        String category = CommandText.shown(event.category());
         String detail = CommandText.shown(event.detail());
-        Runnable flag = () -> cloud.finding(checkId, event.confidence(), detail);
+        Runnable flag = () -> cloud.finding(checkId, category, event.confidence(), detail);
         var owner = player.user.getPacketExecutor();
         if (owner.inEventLoop()) {
             flag.run();

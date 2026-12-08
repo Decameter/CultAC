@@ -1,7 +1,7 @@
 package ac.cult.cultac.companion.api;
 
 import ac.cult.cultac.bridge.protocol.ServerCapability;
-import ac.cult.cultac.companion.MainThread;
+import ac.cult.cultac.companion.Scheduling;
 import ac.cult.cultac.companion.bridge.CompanionBridge;
 import ac.grim.grimac.api.GrimAPIProvider;
 import ac.grim.grimac.api.GrimAbstractAPI;
@@ -21,7 +21,6 @@ import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionDefault;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.Nullable;
 
 /** Exposes the Grim API on the backend, fed by the bridge. */
@@ -30,7 +29,7 @@ public final class ApiModule {
 
     private static CompanionGrimAPI api;
     private static GrimApiEvents events;
-    private static BukkitTask listenerCheck;
+    private static Scheduling.Handle listenerCheck;
     private static ExecutorService legacyEvents;
     private static UserListener users;
 
@@ -49,16 +48,17 @@ public final class ApiModule {
                 extensions,
                 plugin.getPluginMeta().getVersion(),
                 plugin.getLogger(),
-                task -> MainThread.runMain(plugin, task),
+                task -> Scheduling.runGlobal(plugin, task),
                 Bukkit::getCurrentTick);
-        api.checkPermissions(new CheckPermissions(task -> MainThread.runMain(plugin, task), ApiModule::registerFalse));
+        api.checkPermissions(
+                new CheckPermissions(task -> Scheduling.runGlobal(plugin, task), ApiModule::registerFalse));
         events = new GrimApiEvents(
                 api,
                 api.getGrimPlugin(plugin),
                 bridge,
                 new LegacyEvents(ApiModule::callAsync),
                 System::currentTimeMillis,
-                (task, ticks) -> Bukkit.getScheduler().runTaskLater(plugin, task, ticks)::cancel,
+                (task, ticks) -> Scheduling.runGlobalLater(plugin, task, ticks)::cancel,
                 command -> dispatchConsole(plugin, command));
         users = new UserListener(api, events);
         Bukkit.getPluginManager().registerEvents(users, plugin);
@@ -77,8 +77,8 @@ public final class ApiModule {
         Bukkit.getServicesManager().register(GrimAbstractAPI.class, api, plugin, ServicePriority.High);
         api.markStarted();
         events.refreshListeners();
-        listenerCheck = Bukkit.getScheduler()
-                .runTaskTimer(plugin, events::refreshListeners, LISTENER_CHECK_TICKS, LISTENER_CHECK_TICKS);
+        listenerCheck =
+                Scheduling.runGlobalTimer(plugin, events::refreshListeners, LISTENER_CHECK_TICKS, LISTENER_CHECK_TICKS);
     }
 
     public static void disable() {
@@ -104,7 +104,7 @@ public final class ApiModule {
     private static CompletableFuture<Boolean> dispatchConsole(JavaPlugin plugin, String command) {
         CompletableFuture<Boolean> dispatched = new CompletableFuture<>();
         try {
-            Bukkit.getScheduler().runTask(plugin, () -> {
+            Scheduling.runGlobalNextTick(plugin, () -> {
                 try {
                     dispatched.complete(Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command));
                 } catch (Throwable failure) {
