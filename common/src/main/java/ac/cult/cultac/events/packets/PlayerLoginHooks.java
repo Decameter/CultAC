@@ -48,6 +48,58 @@ public class PlayerLoginHooks implements UserLifecycleHooks {
     }
 
     /**
+     * Makes a change to {@code platformPlayer}'s permissions with {@code apply}, as when the backend they are on grants
+     * other staff permissions, and then treats each of alerts, verbose and brands they gained as at a join: the
+     * stored toggle, else the enable-on-join permission, turns it on. One they lost stops at the next message.
+     */
+    public static void staffPermissionsChanging(@NotNull PlatformPlayer platformPlayer, @NotNull Runnable apply) {
+        boolean alerts = platformPlayer.hasPermission("cult.alerts");
+        boolean verbose = platformPlayer.hasPermission("cult.verbose");
+        boolean brands = platformPlayer.hasPermission("cult.brand");
+        apply.run();
+        var api = CultAPI.INSTANCE;
+        api.getAlertManager().permissionsChanged(platformPlayer);
+        var player = api.getPlayerDataManager().getPlayer(platformPlayer.getUniqueId());
+        if (player != null) player.updatePermissions();
+        api.getPortalSync().permissionsChanged(platformPlayer.getUniqueId());
+
+        boolean gainedAlerts = !alerts && platformPlayer.hasPermission("cult.alerts");
+        boolean gainedVerbose = !verbose && platformPlayer.hasPermission("cult.verbose");
+        boolean gainedBrands = !brands && platformPlayer.hasPermission("cult.brand");
+        boolean becameStaff = !(alerts || verbose || brands) && (gainedAlerts || gainedVerbose || gainedBrands);
+        if (becameStaff) api.getAlertManager().loadScope(platformPlayer);
+        PlayerToggleStore toggles = api.getDataStoreLifecycle().playerToggleStore();
+        if (gainedAlerts) applyToggle(
+                platformPlayer,
+                toggles,
+                PlayerToggleStore.KEY_ALERTS,
+                "cult.alerts",
+                "cult.alerts.enable-on-join",
+                "cult.alerts.enable-on-join.silent",
+                (p, silent) -> api.getAlertManager().setAlertsEnabled(p, true, silent),
+                (p, value) -> api.getAlertManager().setAlertsEnabled(p, value, true));
+        if (gainedVerbose && verboseOnJoin()) applyToggle(
+                platformPlayer,
+                toggles,
+                PlayerToggleStore.KEY_VERBOSE,
+                "cult.verbose",
+                "cult.verbose.enable-on-join",
+                "cult.verbose.enable-on-join.silent",
+                (p, silent) -> api.getAlertManager().setVerboseEnabled(p, true, silent),
+                (p, value) -> api.getAlertManager().setVerboseEnabled(p, value, true));
+        if (gainedBrands) applyToggle(
+                platformPlayer,
+                toggles,
+                PlayerToggleStore.KEY_BRANDS,
+                "cult.brand",
+                "cult.brand.enable-on-join",
+                "cult.brand.enable-on-join.silent",
+                (p, silent) -> api.getAlertManager().setBrandsEnabled(p, true, silent),
+                (p, value) -> api.getAlertManager().setBrandsEnabled(p, value, true));
+        if (becameStaff) CloudModule.staffJoined(platformPlayer);
+    }
+
+    /**
      * Loads the alert scope, applies the alert, verbose and brand toggles, reads the cloud's for staff and hides a
      * spectator.
      */

@@ -24,7 +24,9 @@ public enum ServerCapability {
     /** Sends BACKEND_NAME with the player's profile name on the backend, after READY and whenever it changes. */
     BACKEND_NAME(14),
     /** Applies MITIGATE frames to the player's hits on the backend: less damage, or hits cancelled. */
-    MITIGATIONS(15);
+    MITIGATIONS(15),
+    /** Sends STAFF_PERMISSIONS with the staff permissions the player holds on the backend, after READY and on change. */
+    STAFF_PERMISSIONS(16);
 
     private final int bit;
 

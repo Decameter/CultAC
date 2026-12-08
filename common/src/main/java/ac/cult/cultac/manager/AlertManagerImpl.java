@@ -369,6 +369,11 @@ public final class AlertManagerImpl implements AlertManager, ConfigReloadable, S
         scopes.forget(platformPlayer);
     }
 
+    /** Asks the platform again, at the next message, whether {@code player} holds what each kind of message needs. */
+    public void permissionsChanged(@NotNull PlatformPlayer player) {
+        permits.forget(player);
+    }
+
     /** Starts loading {@code player}'s persisted alert scope; the default applies until it lands. */
     public void loadScope(@NotNull PlatformPlayer player) {
         scopes.load(player);

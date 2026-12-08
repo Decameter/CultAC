@@ -1,6 +1,7 @@
 package ac.cult.cultac.companion.bridge;
 
 import ac.cult.cultac.bridge.protocol.BridgeMessage;
+import java.util.List;
 import java.util.UUID;
 
 /** One handshake, and once READY the live session, over one player connection. */
@@ -19,6 +20,8 @@ final class BridgeSession implements CompanionSession {
     private int lastMaxNoDamageTicks = Integer.MIN_VALUE;
     private double lastAttackSpeedBase = Double.NaN;
     private String lastName = "";
+    /** None at first: the proxy assumes none, so a player without any is never told. */
+    private List<String> lastStaff = List.of();
 
     BridgeSession(BridgeEndpoint endpoint, UUID playerId, byte[] proxyNonce, byte[] backendNonce) {
         this.endpoint = endpoint;
@@ -71,6 +74,13 @@ final class BridgeSession implements CompanionSession {
     boolean backendNameChanged(String name) {
         if (name.equals(lastName)) return false;
         lastName = name;
+        return true;
+    }
+
+    /** Records the staff permissions the player holds and reports whether they differ from the last ones sent. */
+    boolean staffPermissionsChanged(List<String> granted) {
+        if (granted.equals(lastStaff)) return false;
+        lastStaff = List.copyOf(granted);
         return true;
     }
 }

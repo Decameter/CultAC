@@ -61,6 +61,8 @@ class BridgeCodecTest {
                         orderedSettings("update-equipment-on-player-actions", "true", "keepalive-interval-ms", "1000")),
                 new PlayerFacts(orderedSettings("max-no-damage-ticks", "20", "combat-mode", "1.9", "é", "")),
                 new BackendName("Vk4817"),
+                new BridgeMessage.StaffPermissions(List.of("cult.alerts", "cult.brand.enable-on-join")),
+                new BridgeMessage.StaffPermissions(List.of()),
                 new Marker(Integer.MIN_VALUE),
                 new BridgeMessage.Mitigate(BridgeMessage.Mitigate.DAMAGE_REDUCTION, 0.15f, 300_000L),
                 new ClearActiveItem(ClearActiveItem.OFF_HAND, "minecraft:shield"),

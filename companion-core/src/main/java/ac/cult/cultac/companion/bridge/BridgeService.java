@@ -12,6 +12,7 @@ import ac.cult.cultac.bridge.protocol.BridgeMessage.Listeners;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.PlayerFacts;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Ready;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Reject;
+import ac.cult.cultac.bridge.protocol.BridgeMessage.StaffPermissions;
 import ac.cult.cultac.bridge.protocol.BridgeProtocol;
 import ac.cult.cultac.bridge.protocol.BridgeProtocolException;
 import ac.cult.cultac.bridge.protocol.ServerCapability;
@@ -43,7 +44,8 @@ final class BridgeService implements CompanionBridge {
             ServerCapability.CLEAR_ACTIVE_ITEM,
             ServerCapability.CLOUD_FACTS,
             ServerCapability.MARKER,
-            ServerCapability.BACKEND_NAME));
+            ServerCapability.BACKEND_NAME,
+            ServerCapability.STAFF_PERMISSIONS));
     private static final BridgeSession[] NONE = new BridgeSession[0];
     static final long AUTH_WARN_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
 
@@ -273,7 +275,7 @@ final class BridgeService implements CompanionBridge {
     }
 
     /**
-     * Sends each player's facts and profile name when they differ from those last sent on their session, each where
+     * Sends each player's facts, profile name and staff permissions when they differ from those last sent on their session, each where
      * its player may be touched ({@link BridgePlatform#runFor}). Main thread (Folia: global region).
      */
     void sendPlayerFacts() {
@@ -285,6 +287,8 @@ final class BridgeService implements CompanionBridge {
         if (facts != null) session.send(facts);
         BackendName name = platform.backendNameChanged(session);
         if (name != null) session.send(name);
+        StaffPermissions staff = platform.staffPermissionsChanged(session);
+        if (staff != null) session.send(staff);
     }
 
     void endpointClosed(BridgeEndpoint endpoint) {

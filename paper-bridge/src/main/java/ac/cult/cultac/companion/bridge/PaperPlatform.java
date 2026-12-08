@@ -4,9 +4,12 @@ import ac.cult.cultac.bridge.protocol.BridgeMessage.BackendName;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.CloudFacts;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.PlayerFacts;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Ready;
+import ac.cult.cultac.bridge.protocol.BridgeMessage.StaffPermissions;
 import ac.cult.cultac.companion.Scheduling;
 import io.papermc.paper.configuration.GlobalConfiguration;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import net.minecraft.world.entity.ai.attributes.AttributeInstance;
@@ -84,6 +87,18 @@ final class PaperPlatform implements BridgePlatform {
         if (player == null) return null;
         String name = player.getName();
         return session.backendNameChanged(name) ? new BackendName(name) : null;
+    }
+
+    /** Only a node set for the player counts, so an operator holds none by default. */
+    @Override
+    public @Nullable StaffPermissions staffPermissionsChanged(BridgeSession session) {
+        Player player = (Player) session.player;
+        if (player == null) return null;
+        List<String> granted = new ArrayList<>();
+        for (String node : StaffPermissions.NODES) {
+            if (player.isPermissionSet(node) && player.hasPermission(node)) granted.add(node);
+        }
+        return session.staffPermissionsChanged(granted) ? new StaffPermissions(granted) : null;
     }
 
     private static CloudFacts readCloudFacts() {

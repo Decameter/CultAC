@@ -7,6 +7,7 @@ import ac.cult.cultac.bridge.protocol.BridgeMessage;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.ClientMods;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.World;
 import ac.cult.cultac.bridge.proxy.BackendNames;
+import ac.cult.cultac.bridge.proxy.BackendPermissions;
 import ac.cult.cultac.bridge.proxy.BridgeMessageListener;
 import ac.cult.cultac.bridge.proxy.BridgeSession;
 import ac.cult.cultac.bridge.proxy.BridgeSessions;
@@ -14,6 +15,7 @@ import ac.cult.cultac.bridge.proxy.ProxyBridge;
 import ac.cult.cultac.bridge.proxy.api.BridgeApiService;
 import ac.cult.cultac.checks.CheckPermissions;
 import ac.cult.cultac.cloud.CloudModule;
+import ac.cult.cultac.events.packets.PlayerLoginHooks;
 import ac.cult.cultac.manager.init.start.StartableInitable;
 import ac.cult.cultac.network.ConnectionContinuation;
 import ac.cult.cultac.network.CultConnection;
@@ -234,6 +236,13 @@ public final class VelocityPlatform implements PlatformLoader, AutoCloseable {
             });
             bridge.addListener(new BackendNames(
                     bridge, id -> CultAPI.INSTANCE.getPlayerDataManager().getPlayer(id)));
+            BackendPermissions backendPermissions = new BackendPermissions(bridge, (id, apply) -> {
+                var player = CultAPI.INSTANCE.getPlatformPlayerFactory().getFromUUID(id);
+                if (player == null) apply.run();
+                else PlayerLoginHooks.staffPermissionsChanging(player, apply);
+            });
+            VelocityPermissions.backend(backendPermissions::granted);
+            bridge.addListener(backendPermissions);
             BridgeApiService.start();
             BridgeCommandService.start(proxy, nativePlugin, plugin.getLogger());
         } else {

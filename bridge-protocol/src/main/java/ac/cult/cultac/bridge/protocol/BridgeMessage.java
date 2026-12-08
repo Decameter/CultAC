@@ -190,6 +190,36 @@ public sealed interface BridgeMessage {
     }
 
     /**
+     * The staff permissions of {@link #NODES} the player holds on the backend, as a grant set there explicitly (a
+     * backend default, such as operator status, grants none); sent after READY and whenever they change. The proxy
+     * counts them as held while the player is on that backend, unless its own permissions deny them.
+     */
+    record StaffPermissions(List<String> granted) implements BridgeMessage {
+        public static final int TYPE = 0x2A;
+
+        /** The nodes a backend reports; the proxy ignores any other. */
+        public static final List<String> NODES = List.of(
+                "cult.alerts",
+                "cult.alerts.enable-on-join",
+                "cult.alerts.enable-on-join.silent",
+                "cult.verbose",
+                "cult.verbose.enable-on-join",
+                "cult.verbose.enable-on-join.silent",
+                "cult.brand",
+                "cult.brand.enable-on-join",
+                "cult.brand.enable-on-join.silent");
+
+        public StaffPermissions {
+            granted = List.copyOf(granted);
+        }
+
+        @Override
+        public int type() {
+            return TYPE;
+        }
+    }
+
+    /**
      * Handicaps the player's hits on the backend for {@code durationMillis} from now: {@link #DAMAGE_REDUCTION} takes
      * {@code amount} (0 to 1) of the damage off each hit, {@link #HIT_CANCEL} cancels each hit with chance {@code
      * amount}. A later frame of the same kind replaces it; a duration of 0 lifts it.

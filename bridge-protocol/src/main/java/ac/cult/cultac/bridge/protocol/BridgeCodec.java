@@ -36,6 +36,7 @@ import ac.cult.cultac.bridge.protocol.BridgeMessage.ServerStats;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.SetGameMode;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Setback;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Suggest;
+import ac.cult.cultac.bridge.protocol.BridgeMessage.StaffPermissions;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Suggestions;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Teleport;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.TeleportToPlayer;
@@ -143,6 +144,10 @@ public final class BridgeCodec {
             }
             case PlayerFacts m -> writeSettings(out, m.settings());
             case BackendName m -> writeString(out, m.name());
+            case StaffPermissions m -> {
+                writeCount(out, m.granted().size());
+                for (String node : m.granted()) writeString(out, node);
+            }
             case Marker m -> out.writeInt(m.marker());
             case Mitigate m -> {
                 writeU8(out, m.kind());
@@ -323,6 +328,12 @@ public final class BridgeCodec {
             case CloudFacts.TYPE -> new CloudFacts(readNonNegative(in), readSettings(in));
             case PlayerFacts.TYPE -> new PlayerFacts(readSettings(in));
             case BackendName.TYPE -> new BackendName(readString(in));
+            case StaffPermissions.TYPE -> {
+                int count = readCount(in);
+                List<String> granted = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) granted.add(readString(in));
+                yield new StaffPermissions(granted);
+            }
             case Marker.TYPE -> new Marker(in.readInt());
             case Mitigate.TYPE -> new Mitigate(in.readUnsignedByte(), in.readFloat(), in.readLong());
             case ClearActiveItem.TYPE -> new ClearActiveItem(in.readUnsignedByte(), readString(in));

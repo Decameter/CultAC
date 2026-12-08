@@ -4,6 +4,7 @@ import ac.cult.cultac.bridge.protocol.BridgeMessage.BackendName;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.CloudFacts;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.PlayerFacts;
 import ac.cult.cultac.bridge.protocol.BridgeMessage.Ready;
+import ac.cult.cultac.bridge.protocol.BridgeMessage.StaffPermissions;
 import java.util.UUID;
 import org.jetbrains.annotations.Nullable;
 
@@ -46,4 +47,12 @@ public interface BridgePlatform {
      */
     @Nullable
     BackendName backendNameChanged(BridgeSession session);
+
+    /**
+     * The staff permissions {@code session}'s player holds when they differ from those it last sent, recorded on the
+     * session; null when unchanged, unreadable or when the server reports none. Main thread only.
+     */
+    default @Nullable StaffPermissions staffPermissionsChanged(BridgeSession session) {
+        return null;
+    }
 }
