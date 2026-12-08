@@ -48,17 +48,33 @@ public class Cloud extends Check implements CheckListener {
      * group.
      */
     public void finding(@NotNull String checkId, @NotNull String category, double confidence, @NotNull String detail) {
-        if (!(confidence >= 0 && confidence <= 1) || confidence < minConfidence || !counted()) return;
-        flag(V.write(verbose()).str(checkId).f64(confidence).str(detail), alert(checkId, category, confidence, detail));
+        finding(checkId, category, "", confidence, detail);
     }
 
     /**
-     * What a finding's alert says: the service's check as the label, the {@code cloud-alerts} group its category is
-     * worded by, its confidence as the information and its detail as the debug.
+     * A finding the service sent under {@code category} with {@code label}, on the player's packet thread: its alert
+     * reads as the {@code cloud-alerts} line of the category's group, with {@code label} as its metadata; an empty
+     * label shows none.
      */
-    static CloudAlert alert(String checkId, String category, double confidence, String detail) {
+    public void finding(
+            @NotNull String checkId,
+            @NotNull String category,
+            @NotNull String label,
+            double confidence,
+            @NotNull String detail) {
+        if (!(confidence >= 0 && confidence <= 1) || confidence < minConfidence || !counted()) return;
+        flag(
+                V.write(verbose()).str(checkId).f64(confidence).str(detail),
+                alert(checkId, category, label, confidence, detail));
+    }
+
+    /**
+     * What a finding's alert says: the service's check, the {@code cloud-alerts} group its category is worded by, the
+     * label the service gave it (none when empty), its confidence as the information and its detail as the debug.
+     */
+    static CloudAlert alert(String checkId, String category, String label, double confidence, String detail) {
         String information = Math.round(confidence * 100) + "% confidence";
-        return new CloudAlert(checkId, group(category), null, information, detail, List.of());
+        return new CloudAlert(checkId, group(category), label, information, detail, List.of());
     }
 
     /** The {@code cloud-alerts} group a finding's category is worded by; null (the default line) for none. */

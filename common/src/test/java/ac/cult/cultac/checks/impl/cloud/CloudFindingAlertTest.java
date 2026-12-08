@@ -8,28 +8,45 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class CloudFindingAlertTest {
+    private static final CloudAlertFormat FORMAT = new CloudAlertFormat(
+            "(%label%)",
+            List.of("%information% | %debug%"),
+            "",
+            Map.of(
+                    "inventory",
+                    "%player% is interacting with their inventory suspiciously. %metadata%",
+                    "default",
+                    "d %metadata%"));
+
     @Test
-    void findingAlertsWithItsCategoryGroupAndCheck() {
-        CloudAlert alert = Cloud.alert("aim.tiny_yaw", "COMBAT", 0.934, "yaw=0.0004");
-        assertEquals("aim.tiny_yaw", alert.shownLabel());
-        assertEquals("combat", alert.group());
+    void findingAlertsWithItsCategoryGroupCheckAndLabel() {
+        CloudAlert alert = Cloud.alert("guard.inventory.b", "INVENTORY", "Moving", 0.934, "dXZ=0.3");
+        assertEquals("guard.inventory.b", alert.check());
+        assertEquals("inventory", alert.group());
+        assertEquals("Moving", alert.label());
         assertEquals("93% confidence", alert.information());
-        assertEquals("yaw=0.0004", alert.debug());
+        assertEquals("dXZ=0.3", alert.debug());
         assertEquals(List.of(), alert.actions());
     }
 
     @Test
-    void findingReadsAsItsGroupsCloudAlertsLine() {
-        CloudAlertFormat format = new CloudAlertFormat(
-                "(%label%)",
-                List.of("%information% | %debug%"),
-                "",
-                Map.of("combat", "%player% is fighting suspiciously. %metadata%", "default", "d %metadata%"));
+    void aLabelShowsAsTheMetadata() {
         assertEquals(
-                "<hover:show_text:\"93% confidence | yaw=0.0004\">%player% is fighting suspiciously."
-                        + " (aim.tiny_yaw)</hover>",
-                format.format(Cloud.alert("aim.tiny_yaw", "combat", 0.93, "yaw=0.0004"))
+                "<hover:show_text:\"100% confidence | dXZ=0.3\">%player% is interacting with their inventory"
+                        + " suspiciously. (Moving)</hover>",
+                FORMAT.format(Cloud.alert("guard.inventory.b", "inventory", "Moving", 1, "dXZ=0.3"))
                         .replace('﹪', '%'));
+    }
+
+    @Test
+    void withoutALabelNoMetadataShows() {
+        assertEquals(
+                "<hover:show_text:\"100% confidence | dXZ=0.3\">%player% is interacting with their inventory"
+                        + " suspiciously.</hover>",
+                FORMAT.format(Cloud.alert("guard.inventory.b", "inventory", "", 1, "dXZ=0.3"))
+                        .replace('﹪', '%'));
+        CloudAlertFormat plain = new CloudAlertFormat("(%label%)", List.of(), "", Map.of("default", "d %metadata%"));
+        assertEquals("d", plain.format(Cloud.alert("x.a", "", "  ", 1, "")));
     }
 
     @Test
@@ -39,11 +56,5 @@ class CloudFindingAlertTest {
         assertEquals("protocol", Cloud.group("CLIENT"));
         assertNull(Cloud.group(""));
         assertNull(Cloud.group("  "));
-    }
-
-    @Test
-    void findingWithoutCategoryUsesTheDefaultLine() {
-        CloudAlertFormat format = new CloudAlertFormat("(%label%)", List.of(), "", Map.of("default", "d %metadata%"));
-        assertEquals("d (x.a)", format.format(Cloud.alert("x.a", "", 1, "")));
     }
 }

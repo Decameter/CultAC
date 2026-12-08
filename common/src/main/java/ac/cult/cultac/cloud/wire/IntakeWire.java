@@ -1340,8 +1340,14 @@ public final class IntakeWire {
 
     public record Refused(UUID player, String reason) implements Reply {}
 
-    public record Event(UUID player, long tick, String checkId, String category, double confidence, String detail)
-            implements Reply {}
+    /** A finding: {@code label} is the short label its alert shows, empty for none. */
+    public record Event(
+            UUID player, long tick, String checkId, String category, double confidence, String detail, String label)
+            implements Reply {
+        public Event(UUID player, long tick, String checkId, String category, double confidence, String detail) {
+            this(player, tick, checkId, category, confidence, detail, "");
+        }
+    }
 
     /** Diagnostics: the socket's new limits. */
     public record DiagLimitsReply(Limits limits) implements Reply {
@@ -1417,7 +1423,8 @@ public final class IntakeWire {
                             text(event.getCheckId(), apiKey, MAX_STRING_BYTES),
                             text(event.getCategory(), apiKey, MAX_STRING_BYTES),
                             event.getConfidence(),
-                            text(event.getDetail(), apiKey, MAX_DETAIL_BYTES)));
+                            text(event.getDetail(), apiKey, MAX_DETAIL_BYTES),
+                            text(event.getLabel(), apiKey, MAX_STRING_BYTES)));
                 }
                 case DIAG_LIMITS -> replies.add(new DiagLimitsReply(limits(reply.getDiagLimits())));
                 case DIAG_WATCH -> {

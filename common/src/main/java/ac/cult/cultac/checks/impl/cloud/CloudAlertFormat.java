@@ -76,8 +76,8 @@ public final class CloudAlertFormat {
         String line = alert.group() != null ? checks.get(alert.group()) : null;
         if (line == null) line = checks.get("default");
         if (line == null) return null;
-        String label = alert.shownLabel();
-        String shownMetadata = label == null ? "" : fill(metadata, alert);
+        // Metadata shows only the label the service gave the flag, never its bare check id.
+        String shownMetadata = alert.label() == null ? "" : fill(metadata, alert);
         String body = fill(line.replace("%metadata%", shownMetadata), alert).stripTrailing();
         StringJoiner lines = new StringJoiner("<newline>");
         for (String hoverLine : hover) lines.add(fill(hoverLine, alert).replace("\"", "'"));

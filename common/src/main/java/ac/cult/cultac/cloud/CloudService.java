@@ -215,7 +215,8 @@ public final class CloudService {
         String checkId = CommandText.shown(event.checkId());
         String category = CommandText.shown(event.category());
         String detail = CommandText.shown(event.detail());
-        Runnable flag = () -> cloud.finding(checkId, category, event.confidence(), detail);
+        String label = CommandText.shown(event.label());
+        Runnable flag = () -> cloud.finding(checkId, category, label, event.confidence(), detail);
         var owner = player.user.getPacketExecutor();
         if (owner.inEventLoop()) {
             flag.run();

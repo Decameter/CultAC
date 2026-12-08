@@ -720,6 +720,8 @@ message Event {
   string category = 4;
   double confidence = 5;
   string detail = 6;
+  // The short label shown with the alert, such as "Moving"; empty shows none.
+  string label = 7;
 }
 
 // Diagnostics: the server-wide limits, at connect and whenever they change; each replaces the last. enabled false ends
