@@ -24,9 +24,11 @@ public enum ServerCapability {
     /** Sends BACKEND_NAME with the player's profile name on the backend, after READY and whenever it changes. */
     BACKEND_NAME(14),
     /** Applies MITIGATE frames to the player's hits on the backend: less damage, or hits cancelled. */
-    MITIGATIONS(15),
+    MITIGATIONS(63),
     /** Sends STAFF_PERMISSIONS with the staff permissions the player holds on the backend, after READY and on change. */
-    STAFF_PERMISSIONS(16);
+    STAFF_PERMISSIONS(62);
+    // Upstream CultAC allocates bits and message types upward from the low end (it retired bit 15 and type 0x29).
+    // This fork allocates downward from the top (bits 63, 62...; types 0xFF, 0xFE...) so the two never collide.
 
     private final int bit;
 

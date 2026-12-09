@@ -195,7 +195,7 @@ public sealed interface BridgeMessage {
      * counts them as held while the player is on that backend, unless its own permissions deny them.
      */
     record StaffPermissions(List<String> granted) implements BridgeMessage {
-        public static final int TYPE = 0x2A;
+        public static final int TYPE = 0xFE;
 
         /** The nodes a backend reports; the proxy ignores any other. */
         public static final List<String> NODES = List.of(
@@ -225,7 +225,7 @@ public sealed interface BridgeMessage {
      * amount}. A later frame of the same kind replaces it; a duration of 0 lifts it.
      */
     record Mitigate(int kind, float amount, long durationMillis) implements BridgeMessage {
-        public static final int TYPE = 0x29;
+        public static final int TYPE = 0xFF;
         public static final int DAMAGE_REDUCTION = 0;
         public static final int HIT_CANCEL = 1;
 

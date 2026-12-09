@@ -40,6 +40,10 @@ public class Check extends CultProcessor implements AbstractCheck {
     @Getter(AccessLevel.NONE)
     private int deferredFlags;
 
+    /** The violation level a check on trial gives the player's observer; {@link #violations} stays 0. */
+    @Getter(AccessLevel.NONE)
+    private double observedViolations;
+
     // check data
     @Getter(AccessLevel.NONE)
     private final @Nullable CheckNames names;
@@ -68,6 +72,9 @@ public class Check extends CultProcessor implements AbstractCheck {
 
     @Getter(AccessLevel.NONE)
     private final boolean runsUnheld;
+
+    /** {@link CloudVerboseOnly}: the check's flags reach the player's observer and nothing else. */
+    private final boolean cloudVerboseOnly;
 
     /** config.yml's {@value #SKIP_UNHELD_KEY}: a check no punishments.yml group holds stops running and recording. */
     @Getter(AccessLevel.NONE)
@@ -109,6 +116,7 @@ public class Check extends CultProcessor implements AbstractCheck {
             this.experimental = false;
         }
         this.runsUnheld = runsUnheld(names, getClass());
+        this.cloudVerboseOnly = getClass().isAnnotationPresent(CloudVerboseOnly.class);
 
         reload();
     }
@@ -127,18 +135,22 @@ public class Check extends CultProcessor implements AbstractCheck {
         this.defaultDescription = checkInfo.getDescription();
         this.stableKey = Objects.requireNonNull(checkInfo.getStableKey(), "checkInfo.stableKey");
         this.runsUnheld = runsUnheld(names, getClass());
+        this.cloudVerboseOnly = getClass().isAnnotationPresent(CloudVerboseOnly.class);
 
         reload();
     }
 
-    /** No group can hold a check without a name. */
+    /** No group can hold a check without a name, and a check on trial runs whatever the groups hold. */
     private static boolean runsUnheld(@Nullable CheckNames names, Class<?> type) {
-        return names == null || type.isAnnotationPresent(RunsUnheld.class);
+        return names == null
+                || type.isAnnotationPresent(RunsUnheld.class)
+                || type.isAnnotationPresent(CloudVerboseOnly.class);
     }
 
     /**
-     * Whether the check's handlers run: {@value #SKIP_UNHELD_KEY} is off, a punishments.yml group holds it, or other
-     * logic depends on it running ({@link RunsUnheld}, or a check no group can hold).
+     * Whether the check's handlers run: {@value #SKIP_UNHELD_KEY} is off, a punishments.yml group holds it, other logic
+     * depends on it running ({@link RunsUnheld}, or a check no group can hold), or it is on trial
+     * ({@link CloudVerboseOnly}).
      */
     public final boolean runs() {
         return runs;
@@ -228,21 +240,23 @@ public class Check extends CultProcessor implements AbstractCheck {
         return getClass().isAnnotationPresent(BedrockSupported.class);
     }
 
-    /** Whether punishments.yml holds this check and no network check switch holds it off. */
+    /** Whether punishments.yml holds this check or it is on trial, and no network check switch holds it off. */
     public boolean isEnabled() {
-        return isEnabled && !switchedOff;
+        return (isEnabled || cloudVerboseOnly) && !switchedOff;
     }
 
     /**
-     * Whether this check may cancel or rewrite the player's packets at all: false while a network switch holds it off or
-     * the player is observed only. {@link #shouldModifyPackets()} also asks punishments.yml and the permissions.
+     * Whether this check may cancel or rewrite the player's packets at all: false while a network switch holds it off,
+     * the player is observed only or the check is on trial. {@link #shouldModifyPackets()} also asks punishments.yml
+     * and the permissions.
      */
     public boolean mayModifyPackets() {
-        return !switchedOff && !player.isObserveOnly();
+        return !cloudVerboseOnly && !switchedOff && !player.isObserveOnly();
     }
 
     public boolean shouldModifyPackets() {
         return isEnabled()
+                && !cloudVerboseOnly
                 && !player.isObserveOnly()
                 && !player.isDisabled()
                 && !player.noModifyPacketPermission
@@ -307,6 +321,17 @@ public class Check extends CultProcessor implements AbstractCheck {
                 memoize(Objects.requireNonNull(alertText, "alertText")));
     }
 
+    /** Flags as {@link #flag(Supplier, Supplier)} does and gives the player's observer {@code recorded} as the verbose. */
+    public boolean flag(
+            @NotNull Supplier<String> verbose,
+            @NotNull Supplier<String> alertText,
+            @NotNull Supplier<String> recorded) {
+        return recordFlag(
+                memoize(Objects.requireNonNull(verbose, "verbose")),
+                memoize(Objects.requireNonNull(alertText, "alertText")),
+                memoize(Objects.requireNonNull(recorded, "recorded")));
+    }
+
     /**
      * Flags exactly as {@link #flag()} does for every flag consumer and alert, and gives the player's observer
      * {@code recorded} as the flag's verbose. Call it only when {@link #observerRecordsVerbose()} is true.
@@ -324,20 +349,28 @@ public class Check extends CultProcessor implements AbstractCheck {
 
     public final boolean flag(@NotNull Verbose.Writer verbose) {
         BinaryVerbose binary = lazyVerbose(verbose);
-        return recordFlag(binary, binary.rendered());
+        return recordFlag(binary, binary.rendered(), null);
     }
 
     public final boolean flag(@NotNull Verbose.Writer verbose, @NotNull Supplier<String> alertText) {
         BinaryVerbose binary = lazyVerbose(verbose);
-        return recordFlag(binary, alertText);
+        return recordFlag(binary, alertText, null);
+    }
+
+    /** Flags as {@link #flag(Verbose.Writer, Supplier)} does and gives the player's observer {@code recorded}. */
+    public final boolean flag(
+            @NotNull Verbose.Writer verbose, @NotNull Supplier<String> alertText, @NotNull Supplier<String> recorded) {
+        BinaryVerbose binary = lazyVerbose(verbose);
+        return recordFlag(binary, alertText, memoize(Objects.requireNonNull(recorded, "recorded")));
     }
 
     /**
      * Whether a flag of this check reaches its consumers: false while {@value #SKIP_UNHELD_KEY} is on and no
-     * punishments.yml group holds it, the player is disabled or exempt from it, or the check is switched off.
+     * punishments.yml group holds it, the player is disabled or exempt from it, the check is switched off, or it is on
+     * trial.
      */
     public final boolean canRecordFlags() {
-        return records() && flagsApply();
+        return !cloudVerboseOnly && records() && flagsApply();
     }
 
     private boolean flagsApply() {
@@ -345,6 +378,18 @@ public class Check extends CultProcessor implements AbstractCheck {
                 && !player.isDisabled()
                 && (!experimental || player.isExperimentalChecks())
                 && !exemptPermission;
+    }
+
+    /**
+     * A flag of a check on trial: the player's observer takes it with its verbose, unless the check is switched off or
+     * the player is disabled or exempt from it. False as for a flag that does not apply, so nothing a caller does on a
+     * flag follows.
+     */
+    private boolean observeFlag(@NotNull Supplier<String> verbose) {
+        PlayerObserver observer = player.observer;
+        if (observer == null || switchedOff || player.isDisabled() || exemptPermission) return false;
+        observer.flagged(this, ++observedViolations, verbose);
+        return false;
     }
 
     /** A flag of an unheld check that runs counts toward the check's own setbacks and reaches no consumer. */
@@ -363,6 +408,7 @@ public class Check extends CultProcessor implements AbstractCheck {
             @NotNull Supplier<String> verbose,
             @NotNull Supplier<String> alertText,
             @Nullable Supplier<String> recorded) {
+        if (cloudVerboseOnly) return observeFlag(recorded != null ? recorded : verbose);
         if (!canRecordFlags()) return countUnheldFlag(); // Avoid calling event if disabled
 
         if (FLAG_CHANNEL.fire(RuntimeEnvironment.outwardUser(player), RuntimeEnvironment.outwardCheck(this), verbose))
@@ -375,10 +421,12 @@ public class Check extends CultProcessor implements AbstractCheck {
         return true;
     }
 
-    private boolean recordFlag(@NotNull BinaryVerbose verbose, @NotNull Supplier<String> alertText) {
+    private boolean recordFlag(
+            @NotNull BinaryVerbose verbose, @NotNull Supplier<String> alertText, @Nullable Supplier<String> recorded) {
         Supplier<String> rendered = verbose.rendered();
         byte[] verboseData = verbose.data();
 
+        if (cloudVerboseOnly) return observeFlag(rendered);
         if (!canRecordFlags()) return countUnheldFlag(); // Avoid calling event if disabled
 
         if (FLAG_CHANNEL.fire(
@@ -387,8 +435,8 @@ public class Check extends CultProcessor implements AbstractCheck {
                 RuntimeEnvironment.outwardVerbose(rendered))) return false;
 
         FlagArbiter arbiter = player.getFlagArbiter();
-        if (arbiter == null || !defer(arbiter, rendered, verboseData, alertText, null)) {
-            commitFlag(verboseData, rendered, alertText, null);
+        if (arbiter == null || !defer(arbiter, rendered, verboseData, alertText, recorded)) {
+            commitFlag(verboseData, rendered, alertText, recorded);
         }
         return true;
     }
@@ -480,6 +528,7 @@ public class Check extends CultProcessor implements AbstractCheck {
 
     public final void reward() {
         violations = Math.max(0, violations - decay);
+        observedViolations = Math.max(0, observedViolations - decay);
     }
 
     @Override
@@ -505,7 +554,7 @@ public class Check extends CultProcessor implements AbstractCheck {
     public void onReload(@NotNull ConfigManager config) {}
 
     public boolean alert(@NotNull Supplier<String> verbose) {
-        if (switchedOff) return false;
+        if (switchedOff || cloudVerboseOnly) return false;
         return player.punishmentManager.handleAlert(player, memoize(Objects.requireNonNull(verbose, "verbose")), this);
     }
 
@@ -525,14 +574,16 @@ public class Check extends CultProcessor implements AbstractCheck {
     }
 
     public boolean shouldSetback() {
-        return !switchedOff
+        return !cloudVerboseOnly
+                && !switchedOff
                 && !noSetbackPermission
                 && !player.isObserveOnly()
                 && violations + deferredFlags > setbackVL;
     }
 
     public boolean executeViolationSetback() {
-        return !switchedOff
+        return !cloudVerboseOnly
+                && !switchedOff
                 && !noSetbackPermission
                 && player.getSetbackTeleportUtil().executeViolationSetback(this);
     }

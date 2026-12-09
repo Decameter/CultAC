@@ -16,6 +16,9 @@ import ac.cult.cultac.utils.collisions.datatypes.SimpleCollisionBox;
 import ac.cult.cultac.utils.data.CollideAxisData;
 import ac.cult.cultac.utils.data.TeleportData;
 import ac.cult.cultac.utils.math.Vec3;
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -26,6 +29,10 @@ import lombok.*;
 @Data
 @RequiredArgsConstructor
 public class PredictionResult {
+    private static final MathContext THREE_DIGITS = new MathContext(3);
+    /** The longest verbose a flag upload carries. */
+    static final int RECORDED_VERBOSE_BYTES = 64;
+
     final CultPlayer player;
     final PredVector initialStartingVel;
     final SimulationContext simulationContext;
@@ -192,6 +199,92 @@ public class PredictionResult {
             }
         }
         return identifier;
+    }
+
+    /**
+     * A compact verbose of this result for the player's observer: the offset, the per-axis difference (predicted minus
+     * reported), the reality among several, and the Cult Log identifier once one exists. Never builds a log.
+     */
+    public String recordedVerbose() {
+        Vec3 predicted = javaReportedMovement != null ? javaReportedMovement : getLegacyLikePredictionVector();
+        Vec3 diff = predicted.subtract(getTarget());
+        int reality = realities == null ? -1 : realities.indexOf(this);
+        return recordedVerbose(
+                predicted.distanceTo(getTarget()),
+                diff.x,
+                diff.y,
+                diff.z,
+                reality,
+                realities == null ? 0 : realities.size(),
+                identifier);
+    }
+
+    /** {@link #recordedVerbose()} followed by {@code own}, the flagging check's own verbose, within the cap. */
+    public String recordedVerbose(String own) {
+        return withOwn(recordedVerbose(), own);
+    }
+
+    /** The compact form, each optional part only while the text stays within {@link #RECORDED_VERBOSE_BYTES}. */
+    static String recordedVerbose(
+            double offset, double dx, double dy, double dz, int reality, int realities, int identifier) {
+        StringBuilder text = new StringBuilder(RECORDED_VERBOSE_BYTES)
+                .append(compact(offset))
+                .append(' ')
+                .append(compact(dx))
+                .append(',')
+                .append(compact(dy))
+                .append(',')
+                .append(compact(dz));
+        if (reality >= 0 && realities > 1) appendWithin(text, " r" + reality + '/' + realities);
+        if (identifier != 0) appendWithin(text, " #" + identifier);
+        return text.toString();
+    }
+
+    /**
+     * {@code compact} then {@code own} cut at a space to fit {@link #RECORDED_VERBOSE_BYTES}; {@code own} alone, cut the
+     * same way, when no word of it fits beside {@code compact} and it starts with a number of its own.
+     */
+    static String withOwn(String compact, String own) {
+        if (own == null || own.isBlank()) return compact;
+        String kept = words(own.strip(), RECORDED_VERBOSE_BYTES - bytes(compact) - 1);
+        if (!kept.isEmpty()) return compact + ' ' + kept;
+        String alone = words(own.strip(), RECORDED_VERBOSE_BYTES);
+        return !alone.isEmpty() && startsWithNumber(alone) ? alone : compact;
+    }
+
+    /** The leading words of {@code text} that fit in {@code room} bytes; empty when not even the first fits. */
+    private static String words(String text, int room) {
+        if (bytes(text) <= room) return text;
+        int end = -1;
+        for (int space = text.indexOf(' '); space >= 0; space = text.indexOf(' ', space + 1)) {
+            if (bytes(text.substring(0, space)) > room) break;
+            end = space;
+        }
+        return end < 0 ? "" : text.substring(0, end);
+    }
+
+    private static boolean startsWithNumber(String text) {
+        char first = text.charAt(0);
+        return Character.isDigit(first) || first == '-' && text.length() > 1 && Character.isDigit(text.charAt(1));
+    }
+
+    private static void appendWithin(StringBuilder text, String part) {
+        if (text.length() + part.length() <= RECORDED_VERBOSE_BYTES) text.append(part);
+    }
+
+    private static int bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    /** {@code value} to three significant digits, in scientific notation below 1e-3 and from 1e6. */
+    static String compact(double value) {
+        if (!Double.isFinite(value)) return Double.toString(value);
+        if (value == 0) return "0";
+        BigDecimal rounded = new BigDecimal(value).round(THREE_DIGITS).stripTrailingZeros();
+        double magnitude = Math.abs(value);
+        if (magnitude >= 1.0E-3 && magnitude < 1.0E6) return rounded.toPlainString();
+        int exponent = rounded.precision() - rounded.scale() - 1;
+        return rounded.movePointLeft(exponent).toPlainString() + "E" + exponent;
     }
 
     public <T> T getProfileResult(Class<T> type) {

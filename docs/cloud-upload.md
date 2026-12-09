@@ -18,12 +18,16 @@ While the upload is on, each player's session is streamed from the moment they r
   settings and the player's attack speed, and the names in the damage-type and enchantment registries.
 - **Client profile**, when the intake service takes it: what `/cult profile` shows of the player's client (its
   edition, protocol version and release, brand, the client type its brand, plugin channels and mods suggest, mouse
-  sensitivity and whether it uses fast math). Sent once known after the session facts, again when it changes, and
-  every few minutes while the player stays.
+  sensitivity and whether it uses fast math). When the service takes capture extension 1, it also lists the plugin
+  channel names the client uses and the mods it reports (each as id, name, version and type), at most 256 names of
+  at most 128 bytes each. Sent once known after the session facts, again when it changes, and every few minutes while
+  the player stays.
 - **Terrain.** The blocks around the player, as CultAC's own world model holds them, so the service can replay
   movement against the same world.
 - **Verdicts.** Every tick's check flags, the simulation engine's state and combat geometry (reach targets and
-  hitboxes).
+  hitboxes). Flags of packet checks and of the movement prediction carry a short verbose; a movement flag's verbose is
+  its offset, the per-axis difference between predicted and reported movement, and the matching prediction and Cult
+  Log id where known. A tick carries at most 4 verbose texts, each once, and movement flags take at most 2 of them.
 - **Outcomes.** What the server did with the player's inventory clicks, held-slot changes and hand swaps (the item
   keys and counts left in the slots, cursor and hands), and the player's totem pops. Items are named by their key.
 - **Other players, as the capture sees them.** The entities around the player, and the tab list's entries for other
@@ -34,9 +38,13 @@ While the upload is on, each player's session is streamed from the moment they r
 - **Diagnostics bundles, only on request.** When the intake service asks to watch a player, CultAC keeps a short ring
   of that player's prediction traces (positions, velocities, the nearby block grid, the boxes of nearby entities,
   other players included, the player's name and the world name, under a header with the plugin version, client
-  version, brand and ping, the server software, and the version of any enabled plugin known to rewrite movement or
-  packets, such as ViaVersion or ProtocolLib) and uploads a window of it when the service asks for one. Nothing is kept or sent for
-  unwatched players.
+  version, brand and ping, the player's game mode, the server software, and the version of any enabled plugin known
+  to rewrite movement or packets, such as ViaVersion or ProtocolLib) and uploads a window
+  of it when the service asks for one. Nothing is kept or sent for unwatched players. When the service takes capture
+  extension 1, a watched player's block updates and forgotten chunks are captured as received, and each chunk the
+  player receives or forgets is summarized: its position and, per section, the non-air and fluid block counts and a
+  hash of the block states. Staff with `cult.capture` can ask the service to watch a named player for a while with
+  `/cult capture` (see [Commands](#commands)).
 - **Staff portal roles, only with `cloud.team-sync`.** Off by default. When on, the UUID, name and portal role of
   players holding a `cult.portal.*` permission, and of synced players who lost it, are sent to the intake service so
   its portal lists them in your organization. See [Team sync](#team-sync).
@@ -47,7 +55,8 @@ While the upload is on, each player's session is streamed from the moment they r
 Each connection also announces the plugin's name, version and build commit, whether it runs observe-only or
 enforcing, and a SHA-256 hash of the parsed config files with `bridge.secret` and `cloud.api-key` left out. The hash
 tells the service that the configuration changed; it does not carry the files' contents or reveal the secrets, and
-comments and formatting do not change it.
+comments and formatting do not change it. It offers capture extension 1, which the service may take or leave; a
+service that does not answer it gets none of what the extension adds.
 
 Java clients are streamed. Bedrock players are announced with their session facts, their client profile and the
 reason they are not streamed, and nothing more.
@@ -368,8 +377,11 @@ Selectors match check names as case-insensitive substrings, so `CloudCombat` alo
 | `/cult label list <player>` | `cult.cloud.label` | The player's labels. |
 | `/cult label revoke <id> [reason]` | `cult.cloud.label` | Revokes a label. |
 | `/cult label <player>` | `cult.cloud.label` | On Paper, for a Java player: the label menu, a dialog for the verdict (Cheating, Suspected, or Clean with `cult.cloud.label.clean`), the checks, the confidence and a 1 to 30 day span (each staff member's last span is remembered), then a review with each check's flags over the span and any clashing label on file. Confirm closes the menu and one chat line says what was labelled. Bedrock players are pointed at the commands above. |
+| `/cult capture <player> [duration] [reason]` | `cult.capture` | Asks the intake service to capture the player for diagnostics for 1 to 60 minutes (10 unless `duration` says otherwise, as `30`, `30m` or `1h`), as if it had asked to watch them. The answer says how often the service cuts a bundle besides those on flags, and how many captures your organization has live. |
+| `/cult capture list` | `cult.capture` | Your organization's live captures: player, time left, who asked and why. |
+| `/cult capture stop <player>` | `cult.capture` | Ends the player's capture. |
 
-On Paper the four permissions default to operators. Behind Velocity these commands run only on the proxy, from its
+On Paper these permissions default to operators. Behind Velocity these commands run only on the proxy, from its
 console or from a player in game: the proxy refuses them when a backend forwards them, whoever it names as the sender.
 
 Findings come from the intake service while the upload is configured and are kept in memory: 200 per player and
@@ -385,6 +397,13 @@ is used. Cheats the service no longer offers still show their names on stored la
 8 at once, each name remembered for 10 minutes), so `/cult findings` and `/cult label` refuse on an offline-mode
 server that has no online-mode proxy in front. The service calls run off the calling thread, and the service's text is
 shown on one line.
+
+`/cult capture` sends the service the player's UUID, the minutes, the reason (at most 200 characters) and the name of
+the staff member or console that asked, with the server's API key. The service answers 403 when the key may not
+request captures or diagnostics are off for the organization. It answers 409 when there are too many live captures:
+with the organization's live captures listed when the organization already has as many as it may, or with the error
+`global-limit` when the service as a whole does, in which case a later try can succeed. The answers staff see are the
+`capture-*` messages in the messages file.
 
 ## When the upload turns itself off
 
@@ -417,5 +436,5 @@ CultAC speaks intake protocol 5 only, and offers nothing else.
   and up to 64 MiB more of capture frames not yet queued, shared by every player and at most 16 MiB of it for one
   player. While `/cult update` drains the old runtime, each runtime has its own budgets. When the service falls
   behind, or a budget is full, frames are dropped and counted, not buffered without bound.
-- **Diagnostics:** only watched players pay. A watch whose capture gets slower than 1 ms at the 99th percentile ends
+- **Diagnostics:** only watched players pay, and only they have block updates captured and chunks summarized. A watch whose capture gets slower than 1 ms at the 99th percentile ends
   on its own.

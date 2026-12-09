@@ -12,6 +12,7 @@ import ac.cult.cultac.checks.impl.combat.ReachCheck;
 import ac.cult.cultac.checks.impl.prediction.SuperDebug;
 import ac.cult.cultac.cloud.capture.ActionRef;
 import ac.cult.cultac.cloud.capture.CaptureStream;
+import ac.cult.cultac.cloud.capture.ChunkHeaders;
 import ac.cult.cultac.cloud.capture.ChunkIds;
 import ac.cult.cultac.cloud.capture.EngineVerdicts;
 import ac.cult.cultac.cloud.capture.PlayerText;
@@ -19,6 +20,7 @@ import ac.cult.cultac.cloud.capture.ProfileUploads;
 import ac.cult.cultac.cloud.capture.SectionBytes;
 import ac.cult.cultac.cloud.capture.Sections;
 import ac.cult.cultac.cloud.capture.TickFlags;
+import ac.cult.cultac.cloud.diag.DiagWatch;
 import ac.cult.cultac.cloud.diag.Diagnostics;
 import ac.cult.cultac.cloud.diag.PredictionDiagnostics;
 import ac.cult.cultac.cloud.intake.v3.Outcome;
@@ -37,6 +39,7 @@ import ac.cult.cultac.protocol.ProtocolVersion;
 import ac.cult.cultac.protocol.WireValueDecoder;
 import ac.cult.cultac.protocol.data.IdTable;
 import ac.cult.cultac.protocol.data.ProtocolData;
+import ac.cult.cultac.protocol.data.RegistryNames;
 import ac.cult.cultac.protocol.packet.clientbound.ClientboundLogin;
 import ac.cult.cultac.protocol.packet.clientbound.ClientboundRespawn;
 import ac.cult.cultac.protocol.packet.serverbound.ServerboundPacket;
@@ -50,6 +53,7 @@ import ac.cult.cultac.utils.collisions.datatypes.SimpleCollisionBox;
 import ac.cult.cultac.utils.data.packetentity.PacketEntity;
 import ac.cult.cultac.utils.inventory.InventoryClick;
 import ac.cult.cultac.utils.latency.ClientComponentRegistries;
+import ac.cult.cultac.utils.latency.ClientWorldRegistries;
 import ac.cult.cultac.utils.latency.CompensatedInventory;
 import ac.cult.cultac.utils.latency.CompensatedWorld;
 import ac.cult.cultac.utils.math.Vec3;
@@ -131,7 +135,18 @@ public final class CloudCapture implements PlayerObserver {
     static final int MAX_WAITING_CUTS = 16;
 
     private static final Map<Integer, StreamIds> STREAM_IDS = new ConcurrentHashMap<>();
-    private static final List<String> REGISTRIES = List.of("minecraft:damage_type", "minecraft:enchantment");
+    /** The registries a JOIN names, most needed first: wire ids of damage, enchantments and item contents index them. */
+    private static final List<String> REGISTRIES = List.of(
+            "minecraft:damage_type",
+            "minecraft:enchantment",
+            "minecraft:trim_material",
+            "minecraft:trim_pattern",
+            "minecraft:banner_pattern",
+            "minecraft:painting_variant",
+            "minecraft:instrument",
+            "minecraft:jukebox_song");
+    /** Bytes of registry names one JOIN carries at most, well inside the 64 KiB the cloud accepts for a whole JOIN. */
+    static final int REGISTRY_NAME_BYTES = 32 * 1024;
     private static final LogThrottle THROTTLE = new LogThrottle();
     private static final List<Class<? extends ReachCheck>> REACH_CHECKS =
             List.of(PlayerReach.class, EntityReach.class, BedrockPlayerReach.class, BedrockEntityReach.class);
@@ -172,7 +187,38 @@ public final class CloudCapture implements PlayerObserver {
             "PacketOrderG",
             "PacketOrderI",
             "PacketOrderK",
-            "PacketOrderL");
+            "PacketOrderL",
+            "Simulation",
+            "Speed",
+            "Strafe",
+            "Angle",
+            "OmniSprint",
+            "NoSneakSlow",
+            "InputKeys",
+            "GroundSpoof",
+            "VerticalOffset",
+            "VehicleOffset",
+            "BoatOffset",
+            "Elytra",
+            "HappyGhastOffset",
+            "RiptideOffset");
+
+    /** The {@link #VERBOSE_CHECKS} that flag through the movement prediction, whose verbose yields to packet checks. */
+    static final Set<String> MOVEMENT_VERBOSE_CHECKS = Set.of(
+            "Simulation",
+            "Speed",
+            "Strafe",
+            "Angle",
+            "OmniSprint",
+            "NoSneakSlow",
+            "InputKeys",
+            "GroundSpoof",
+            "VerticalOffset",
+            "VehicleOffset",
+            "BoatOffset",
+            "Elytra",
+            "HappyGhastOffset",
+            "RiptideOffset");
 
     private static volatile SegmentBinder binder = SegmentBinder.NONE;
     private static volatile Uplinks uplinks = Uplinks.NONE;
@@ -186,6 +232,8 @@ public final class CloudCapture implements PlayerObserver {
     private CaptureStream stream;
 
     private EngineVerdicts engine;
+    /** The diagnostics watch the service last started on this player; only touched on the event loop. */
+    private DiagWatch watching;
     /** Whether the stream holds or sends frames, as last seen on the event loop. */
     private volatile boolean capturing;
     /** Whether the open segment's backend is one of {@code cloud.uncaptured-servers}; written on the event loop. */
@@ -374,10 +422,14 @@ public final class CloudCapture implements PlayerObserver {
         if (channel == null || idle || check instanceof Cloud || check instanceof CloudFlagCheck) return;
         try {
             String name = checkName(check);
-            String text = verbose != null && VERBOSE_CHECKS.contains(name) && keepsVerbose() && tickFlags.verboseRoom()
+            boolean movement = MOVEMENT_VERBOSE_CHECKS.contains(name);
+            String text = verbose != null
+                            && sendsVerbose(check, name)
+                            && keepsVerbose()
+                            && tickFlags.verboseRoom(movement)
                     ? render(verbose)
                     : null;
-            tickFlags.add(name, violations, text);
+            tickFlags.add(name, violations, text, movement);
         } catch (Throwable failure) {
             failed("flag", failure);
         }
@@ -393,11 +445,16 @@ public final class CloudCapture implements PlayerObserver {
         }
     }
 
+    /** Whether a flag of {@code check}, named {@code name}, carries its verbose: a check on trial sends every one. */
+    private static boolean sendsVerbose(Check check, String name) {
+        return check.isCloudVerboseOnly() || VERBOSE_CHECKS.contains(name);
+    }
+
     @Override
     public boolean recordsVerbose(Check check) {
         if (!keepsVerbose() || idle || check instanceof Cloud || check instanceof CloudFlagCheck) return false;
         try {
-            return VERBOSE_CHECKS.contains(checkName(check));
+            return sendsVerbose(check, checkName(check));
         } catch (Throwable failure) {
             failed("verbose", failure);
             return false;
@@ -685,6 +742,8 @@ public final class CloudCapture implements PlayerObserver {
             built.pingPacket(ids.ping());
             built.pongPacket(ids.pong());
             built.chunks(ids.chunks());
+            built.headers(new ChunkHeaders(protocol, this::biomeRegistrySize));
+            built.watched(this::watched);
             built.text(PlayerText.of(protocol));
             built.terrain(new SimulationTerrain());
             stream = built;
@@ -1060,7 +1119,8 @@ public final class CloudCapture implements PlayerObserver {
         Uplink uplink = owner.uplink;
         if (segment != owner || uplink == null || owner.refused || generation != owner.generation || !stream.joined())
             return;
-        ClientProfile current = ClientProfile.of(player);
+        ClientProfile current =
+                ClientProfile.of(player, uplink.terms(generation).extended());
         long now = System.nanoTime();
         if (owner.profiles.due(current, now)
                 && uplink.send(generation, IntakeWire.profile(player.getUniqueId(), current), 0)) {
@@ -1079,6 +1139,8 @@ public final class CloudCapture implements PlayerObserver {
                     return;
                 }
                 PredictionDiagnostics.INSTANCE.watch(player, sink, generation, watch.leaseSeconds(), this::frameSeq);
+                SuperDebug debug = player.checkManager.getListener(SuperDebug.class);
+                watching = debug != null && debug.watch() instanceof DiagWatch started ? started : null;
             }
             case IntakeWire.DiagCutReply cut ->
                 PredictionDiagnostics.INSTANCE.cut(player, uplink.diagnostics(), cut.cut());
@@ -1205,8 +1267,10 @@ public final class CloudCapture implements PlayerObserver {
     }
 
     /**
-     * The damage types and enchantments in the order the client was sent them, each left out when unknown. Names
-     * observed on another protocol than the client's passed a translator that may renumber them, so none are sent.
+     * The names of each of {@link #REGISTRIES} the client was sent, in the order it was sent them: the wire's registry
+     * ids index them. A registry goes whole or not at all, and one that would take the names past
+     * {@link #REGISTRY_NAME_BYTES} is left out. Names observed on another protocol than the client's passed a translator
+     * that may renumber them, so none are sent.
      */
     private Map<String, List<String>> registries() {
         Map<String, List<String>> registries = new LinkedHashMap<>();
@@ -1215,12 +1279,19 @@ public final class CloudCapture implements PlayerObserver {
         ProtocolVersion observed = state.receivedRegistryVersion();
         if (observed == null || observed.protocol() != player.getClientVersion().getProtocolVersion())
             return registries;
+        int budget = REGISTRY_NAME_BYTES;
         for (String registry : REGISTRIES) {
             List<WireValueDecoder.RegistryEntry> received =
                     state.receivedRegistries().get(registry);
             if (received == null) continue;
             List<String> entries = new ArrayList<>(received.size());
-            for (WireValueDecoder.RegistryEntry entry : received) entries.add(entry.name());
+            int bytes = 0;
+            for (WireValueDecoder.RegistryEntry entry : received) {
+                entries.add(entry.name());
+                bytes += entry.name().length() + 2;
+            }
+            if (bytes > budget) continue;
+            budget -= bytes;
             registries.put(registry, entries);
         }
         return registries;
@@ -1576,6 +1647,7 @@ public final class CloudCapture implements PlayerObserver {
         int height = dimension.maxHeight() - dimension.minHeight();
         stream.observe(sent, minY, height, now);
         if (!stream.capturing()) return;
+        stream.header(id, buf, now);
         int pingKind = id == pingPacket && id >= 0 ? pingKind(buf, id) : 0;
         if (!stream.wants(IntakeWire.CLIENTBOUND, id)) return;
         stream.tap(IntakeWire.CLIENTBOUND, id, buf, now, minY, height, sent, pingKind);
@@ -1598,6 +1670,17 @@ public final class CloudCapture implements PlayerObserver {
                 tapFailed(failure);
             }
         });
+    }
+
+    /** Whether the player's diagnostics watch holds its lease; on the event loop. */
+    private boolean watched() {
+        DiagWatch current = watching;
+        return current != null && !current.ended();
+    }
+
+    /** The size of the biome registry the client was sent. */
+    private int biomeRegistrySize() {
+        return player.user.getCultConnection().require(RegistryNames.class).size(ClientWorldRegistries.BIOMES);
     }
 
     /** A tapped ping's {@code PingKind}. */

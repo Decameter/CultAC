@@ -148,6 +148,20 @@ class BridgeCodecTest {
     }
 
     @Test
+    void retiredTypeWithAPayloadIsReportedAsUnknown() {
+        var failure = assertThrows(
+                BridgeProtocolException.class,
+                () -> decode(out -> {
+                    out.writeByte(0x29);
+                    BridgeCodec.writeVarInt(out, 1);
+                    BridgeCodec.writeString(out, "mode");
+                    BridgeCodec.writeString(out, "duels");
+                }));
+        assertTrue(failure.isUnknownType());
+        assertEquals(0x29, failure.unknownType());
+    }
+
+    @Test
     void oversizedStringIsRejectedBeforeAllocation() {
         malformed(out -> {
             out.writeByte(Reject.TYPE);
