@@ -256,6 +256,8 @@ public final class CloudCapture implements PlayerObserver {
     // Touched only on the player's packet thread.
     private int sightTarget = -1;
     private ReachCheck sightCheck;
+    /** {@link #REACH_CHECKS}' instances of the player; null until the first tick end looks them up. */
+    private ReachCheck[] reachChecks;
     private int sinceAttack;
     /** Where the client stood at the end of its previous tick, which its pick this tick starts from. */
     private Vec3 sightOrigin;
@@ -1424,8 +1426,7 @@ public final class CloudCapture implements PlayerObserver {
     private List<IntakeWire.Geometry> geometries() {
         List<IntakeWire.Geometry> geometries = List.of();
         int last = -1;
-        for (int c = 0; c < REACH_CHECKS.size(); c++) {
-            ReachCheck check = player.checkManager.getCheck(REACH_CHECKS.get(c));
+        for (ReachCheck check : reachChecks()) {
             List<ReachCheck.MeasuredAttack> attacks = check.measuredAttacks();
             for (int a = 0; a < attacks.size(); a++) {
                 ReachCheck.MeasuredAttack attack = attacks.get(a);
@@ -1440,6 +1441,17 @@ public final class CloudCapture implements PlayerObserver {
             }
         }
         return geometries;
+    }
+
+    /** The player's {@link #REACH_CHECKS}, in that order; a player keeps its checks. */
+    private ReachCheck[] reachChecks() {
+        ReachCheck[] checks = reachChecks;
+        if (checks == null) {
+            checks = new ReachCheck[REACH_CHECKS.size()];
+            for (int c = 0; c < checks.length; c++) checks[c] = player.checkManager.getCheck(REACH_CHECKS.get(c));
+            reachChecks = checks;
+        }
+        return checks;
     }
 
     /**
@@ -1612,15 +1624,18 @@ public final class CloudCapture implements PlayerObserver {
     private final class OutboundTap extends ChannelOutboundHandlerAdapter {
         @Override
         public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) throws Exception {
-            if (!idle
-                    && message instanceof ByteBuf buf
-                    && buf.isReadable()
-                    && player.user.getEncoderState() == ConnectionPhase.PLAY) {
-                try {
-                    tapClientbound(buf);
-                } catch (Throwable failure) {
-                    tapFailed(failure);
+            CaptureStream written = stream;
+            try {
+                if (idle) {
+                    if (written != null) written.written(-1);
+                } else if (message instanceof ByteBuf buf && buf.isReadable()) {
+                    boolean play = player.user.getEncoderState() == ConnectionPhase.PLAY;
+                    int id = play ? packetId(buf) : -1;
+                    if (written != null) written.written(id);
+                    if (play) tapClientbound(buf, id);
                 }
+            } catch (Throwable failure) {
+                tapFailed(failure);
             }
             ctx.write(message, promise);
         }
@@ -1634,12 +1649,11 @@ public final class CloudCapture implements PlayerObserver {
         }
     }
 
-    private void tapClientbound(ByteBuf buf) {
+    private void tapClientbound(ByteBuf buf, int id) {
         Segment current = segment;
         if (current == null) return;
         // The client's world is set by the time a login reaches here.
         if (!current.bounded) bounds(current);
-        int id = packetId(buf);
         long now = System.nanoTime();
         CaptureStream.Session sent = session();
         CompensatedWorld.ClientboundDimensionData dimension = player.compensatedWorld.getLastClientboundDimension();

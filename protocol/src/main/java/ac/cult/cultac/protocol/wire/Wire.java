@@ -18,6 +18,7 @@ public final class Wire {
     public static final int MAX_STRING_LENGTH = 32767;
     private static final double LP_MIN = 3.051944088384301E-5;
     private static final double LP_MAX = 1.7179869183E10;
+    private static final String DEFAULT_NAMESPACE_PREFIX = "minecraft:";
 
     private Wire() {}
 
@@ -56,9 +57,27 @@ public final class Wire {
     }
 
     public static int readVarInt(ByteBuf buffer) {
-        int value = 0;
+        int readable = buffer.readableBytes();
+        if (readable > 0) {
+            byte b0 = buffer.readByte();
+            if (b0 >= 0) {
+                return b0;
+            }
+            int value = b0 & 0x7f;
+            if (readable > 1) {
+                byte b1 = buffer.readByte();
+                if (b1 >= 0) {
+                    return value | (b1 << 7);
+                }
+                return readVarIntSlow(buffer, value | ((b1 & 0x7f) << 7));
+            }
+        }
+        throw new MalformedPacketException("Expected 1 bytes, available 0");
+    }
+
+    private static int readVarIntSlow(ByteBuf buffer, int value) {
         // Vanilla accepts non-minimal encodings and unused high bits in byte five.
-        for (int index = 0; index < 5; index++) {
+        for (int index = 2; index < 5; index++) {
             requireBytes(buffer, 1);
             int next = buffer.readUnsignedByte();
             value |= (next & 0x7f) << (index * 7);
@@ -151,26 +170,25 @@ public final class Wire {
     public static String readIdentifier(ByteBuf buffer) {
         String value = readString(buffer, 32767);
         int separator = value.indexOf(':');
-        String namespace = separator > 0 ? value.substring(0, separator) : "minecraft";
-        String path = separator >= 0 ? value.substring(separator + 1) : value;
+        int pathStart = separator + 1;
         // Paper's identifier constructor checks the normalized spelling, including
         // the default namespace, against both UTF-16 and utf8MaxBytes bounds.
-        int length = namespace.length() + 1 + path.length();
+        int length = separator > 0 ? value.length() : DEFAULT_NAMESPACE_PREFIX.length() + value.length() - pathStart;
         if (length > 32767 || ByteBufUtil.utf8MaxBytes(length) > 65535) {
             throw new MalformedPacketException("Identifier exceeds Paper's length bound");
         }
-        for (int i = 0; i < namespace.length(); i++) {
-            if (!identifierCharacter(namespace.charAt(i))) {
+        for (int i = 0; i < separator; i++) {
+            if (!identifierCharacter(value.charAt(i))) {
                 throw new MalformedPacketException("Invalid identifier namespace");
             }
         }
-        for (int i = 0; i < path.length(); i++) {
-            char c = path.charAt(i);
+        for (int i = pathStart; i < value.length(); i++) {
+            char c = value.charAt(i);
             if (c != '/' && !identifierCharacter(c)) {
                 throw new MalformedPacketException("Invalid identifier path");
             }
         }
-        return namespace + ':' + path;
+        return separator > 0 ? value : DEFAULT_NAMESPACE_PREFIX + value.substring(pathStart);
     }
 
     private static boolean identifierCharacter(char c) {
