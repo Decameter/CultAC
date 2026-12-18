@@ -6,6 +6,7 @@ import ac.cult.cultac.cloud.history.HistoryClient.Session;
 import ac.cult.cultac.cloud.history.HistoryClient.Sessions;
 import ac.cult.cultac.cloud.labels.LabelClient;
 import ac.cult.cultac.command.render.HistoryComponentRenderer;
+import ac.cult.cultac.command.render.HistoryTotal;
 import ac.grim.grimac.api.storage.history.SessionDetail;
 import ac.grim.grimac.api.storage.history.SessionSummary;
 import ac.grim.grimac.api.storage.history.ViolationEntry;
@@ -56,6 +57,9 @@ final class CloudHistory {
 
     /** A session's detail, and whether the session is still open. */
     record Shown(SessionDetail detail, boolean ongoing) {}
+
+    /** The newest sessions added up, and how many sessions the player has. */
+    record Total(HistoryTotal total, long allSessions) {}
 
     private CloudHistory() {}
 
@@ -137,6 +141,26 @@ final class CloudHistory {
                                                         session.ended() == null));
                             });
                 });
+    }
+
+    /**
+     * {@code player}'s newest {@link HistoryTotal#MAX_SESSIONS} sessions added up from the counts the session list
+     * carries, so no session's findings are read.
+     */
+    static CompletableFuture<Total> total(Source source, UUID player) {
+        int limit = HistoryClient.MAX_SESSIONS;
+        return source.sessions(player, null, limit)
+                .thenCompose(first -> window(source, player, first, 0, HistoryTotal.MAX_SESSIONS, limit)
+                        .thenApply(sessions -> {
+                            HistoryTotal total = new HistoryTotal();
+                            for (Session session : sessions) {
+                                total.addSession(session.protocol(), session.brand(), session.findings());
+                                for (HistoryClient.Check check : session.checks()) {
+                                    total.addCheck(check.check(), check.flags());
+                                }
+                            }
+                            return new Total(total, first.total());
+                        }));
     }
 
     /** Every finding in {@code session}, oldest first, at most {@link #MAX_FINDINGS}. */

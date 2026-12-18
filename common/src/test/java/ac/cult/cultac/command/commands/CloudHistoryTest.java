@@ -17,12 +17,17 @@ import ac.cult.cultac.cloud.history.HistoryClient.Findings;
 import ac.cult.cultac.cloud.history.HistoryClient.Session;
 import ac.cult.cultac.cloud.history.HistoryClient.Sessions;
 import ac.cult.cultac.command.render.HistoryComponentRenderer;
+import ac.cult.cultac.command.render.HistoryTotal;
 import ac.cult.cultac.manager.config.BaseConfigManager;
 import ac.cult.cultac.platform.api.sender.Sender;
 import ac.grim.grimac.api.config.ConfigManager;
+import ac.grim.grimac.api.storage.history.CheckBucket;
+import ac.grim.grimac.api.storage.history.CheckCount;
+import ac.grim.grimac.api.storage.history.HistoryService;
 import ac.grim.grimac.api.storage.history.SessionDetail;
 import ac.grim.grimac.api.storage.history.SessionSummary;
 import ac.grim.grimac.api.storage.history.ViolationEntry;
+import ac.grim.grimac.api.storage.query.Cursor;
 import ac.grim.grimac.api.storage.query.Page;
 import java.lang.reflect.Field;
 import java.net.ConnectException;
@@ -403,6 +408,76 @@ class CloudHistoryTest {
 
         assertFalse(answered.local.get());
         assertEquals(List.of(List.of(Component.text("3 sessions"))), answered.sent);
+    }
+
+    @Test
+    void theTotalAddsUpEverySessionWithoutReadingFindings() throws Exception {
+        Cloud cloud = new Cloud(120);
+        cloud.replace(1, "quit", "s", HOSTILE_BRAND, "2.1");
+
+        CloudHistory.Total shown = CloudHistory.total(cloud, PLAYER).get();
+
+        assertEquals(120, shown.allSessions());
+        assertEquals(120, shown.total().sessions());
+        assertEquals(7140, shown.total().violations());
+        assertEquals(List.of(Map.entry("Reach", 7140L)), shown.total().checks());
+        assertEquals(3, cloud.calls.size());
+        try (AutoCloseable messages = shippedMessages()) {
+            String text = text(HistoryComponentRenderer.renderTotal(
+                    SENDER, "Steve", shown.total(), shown.allSessions(), CloudHistory.ORIGIN));
+            assertTrue(text.contains("Total for Steve: 7140 violations in 120 sessions"), text);
+            assertTrue(text.contains("Brands: vanilla, " + HOSTILE_BRAND), text);
+            assertTrue(text.contains("- Reach x7140"), text);
+            assertFalse(text.contains("Counting only"), text);
+        }
+    }
+
+    @Test
+    void aTotalPastTheCapCountsTheNewestAndSaysSo() throws Exception {
+        CloudHistory.Total shown = CloudHistory.total(new Cloud(501), PLAYER).get();
+
+        assertEquals(HistoryTotal.MAX_SESSIONS, shown.total().sessions());
+        try (AutoCloseable messages = shippedMessages()) {
+            String text = text(HistoryComponentRenderer.renderTotal(
+                    SENDER, "Steve", shown.total(), shown.allSessions(), CloudHistory.ORIGIN));
+            assertTrue(text.contains("Counting only the newest 500 of 501 sessions."), text);
+        }
+    }
+
+    @Test
+    void thisServersTotalAddsUpEveryPage() throws Exception {
+        HistoryService history = mock(HistoryService.class);
+        Cursor next = new Cursor("2");
+        SessionSummary flagged = local(1, 3);
+        SessionSummary clean = local(2, 0);
+        SessionSummary older = local(3, 2);
+        when(history.listSessions(PLAYER, null, 50))
+                .thenReturn(CompletableFuture.completedFuture(new Page<>(List.of(flagged, clean), next)));
+        when(history.listSessions(PLAYER, next, 50))
+                .thenReturn(CompletableFuture.completedFuture(new Page<>(List.of(older), null)));
+        SessionDetail three = details(new CheckCount(1, "a", "Reach", "", 1), new CheckCount(2, "b", "Fly", "", 2));
+        SessionDetail two = details(new CheckCount(1, "a", "Reach", "", 2));
+        when(history.getSessionDetail(PLAYER, flagged.sessionId()))
+                .thenReturn(CompletableFuture.completedFuture(three));
+        when(history.getSessionDetail(PLAYER, older.sessionId())).thenReturn(CompletableFuture.completedFuture(two));
+
+        HistoryTotal total = CultHistory.total(history, PLAYER);
+
+        assertEquals(3, total.sessions());
+        assertEquals(5, total.violations());
+        assertEquals(List.of(Map.entry("Reach", 3L), Map.entry("Fly", 2L)), total.checks());
+    }
+
+    private static SessionSummary local(int id, long violations) {
+        return new SessionSummary(new UUID(2, id), PLAYER, id, 0, 1, 2, "2.1", "s", 773, "vanilla", violations, 1);
+    }
+
+    /** A session's detail with each of {@code counts} in a bucket of its own. */
+    private static SessionDetail details(CheckCount... counts) {
+        List<CheckBucket> buckets = new ArrayList<>();
+        for (CheckCount count : counts) buckets.add(new CheckBucket(buckets.size() * 1000L, List.of(count)));
+        return new SessionDetail(
+                new UUID(2, 0), PLAYER, 1, 0, 1, "2.1", "s", 773, "vanilla", 1000, counts.length, buckets, List.of());
     }
 
     @Test

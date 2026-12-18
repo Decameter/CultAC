@@ -105,6 +105,7 @@ help:
     - "/%command% log [0-255] &f- &7Завантажує налагоджувальний лог спрацювань передбачення"
     - "/%command% history <гравець> &f- &7Список сесій (новіші вгорі)"
     - "/%command% history <гравець> page <N> &f- &7Перейти на сторінку N списку сесій"
+    - "/%command% history <гравець> total &f- &7Сума за всіма сесіями: порушення за перевірками, версії та бренди"
     - "/%command% history <гравець> session <N|latest> [-d] [-v] &f- &7Деталі сесії (новіші порушення вгорі)"
     - "/%command% history <гравець> session <N|latest> page <N> [-d] [-v] &f- &7Деталі сесії, сторінка порушень N"
     - "/%command% cloud &f- &7Стан вивантаження в хмару: сокети, утримувані кадри та лічильники"
@@ -225,6 +226,13 @@ cult-history-detail-entry-hover: "&b%check%%description%<newline>&8@ %offset% �
 cult-history-detail-entry-hover-verbose: "<newline>&7%verbose%"
 # Внутрішній формат кожної перевірки в %checks_list% групи — допустимі плейсхолдери: %check_name% %count%
 cult-history-check-count: "&f%check_name%&7 x&c%count%"
+
+# /cult history <player> total: %player% %violations% %sessions% %all_sessions% %versions% %brands%; a check: %check_name% %count%
+cult-history-total-header: "%prefix% &bУсього в &f%player%&b: порушень &c%violations%&b, сесій &f%sessions%"
+cult-history-total-truncated: "%prefix% &7Враховано лише останні &f%sessions%&7 з &f%all_sessions%&7 сесій."
+cult-history-total-versions: "%prefix% &bВерсії: &f%versions%"
+cult-history-total-brands: "%prefix% &bБренди: &f%brands%"
+cult-history-total-check: "%prefix% &7- &f%check_name%&7 x&c%count%"
 
 # Модератор запитує мережеві сповіщення, а network.type у config.yml не задано.
 network-disabled-alerts: "%prefix% &cМережеві сповіщення на цьому сервері не ввімкнені. Попросіть адміністратора сервера задати network.type у конфігурації CultAC."

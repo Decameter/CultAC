@@ -208,6 +208,8 @@ public class CloudCommandService implements CommandService {
                 sender.sendMessage(Component.text("Invalid history syntax.", NamedTextColor.RED));
                 sender.sendMessage(
                         Component.text("Use: " + command("history <player> [page <N>]"), NamedTextColor.GRAY));
+                sender.sendMessage(
+                        Component.text("Use: " + command("history <player> total"), NamedTextColor.GRAY));
                 sender.sendMessage(Component.text(
                         "Use: " + command("history <player> session <N|latest> [page <N>] [-d] [-v]"),
                         NamedTextColor.GRAY));

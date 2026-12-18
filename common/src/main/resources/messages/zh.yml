@@ -79,6 +79,7 @@ help:
     - "/%command% log [1-999] &f- &7预测标志的调试日志"
     - "/%command% history <player> &f- &7查看会话列表（最新优先）"
     - "/%command% history <player> page <N> &f- &7跳转到会话列表的第 N 页"
+    - "/%command% history <player> total &f- &7汇总所有会话：各检查的违规次数、版本和客户端品牌"
     - "/%command% history <player> session <N|latest> [-d] [-v] &f- &7查看某次会话详情（最新违规优先）"
     - "/%command% history <player> session <N|latest> page <N> [-d] [-v] &f- &7查看会话详情的第 N 页违规"
     - "/%command% cloud &f- &7云上传状态：套接字、暂存的帧和计数器"
@@ -138,6 +139,13 @@ cult-history-detail-entry-hover: "&b%check%%description%<newline>&8@ %offset% �
 cult-history-detail-entry-hover-verbose: "<newline>&7%verbose%"
 # %checks_list% 中每个检查项的内部格式 — 可用占位符: %check_name% %count%
 cult-history-check-count: "&f%check_name%&7 x&c%count%"
+
+# /cult history <player> total: %player% %violations% %sessions% %all_sessions% %versions% %brands%; a check: %check_name% %count%
+cult-history-total-header: "%prefix% &f%player%&b 的总计：&f%sessions%&b 次会话中共 &c%violations%&b 次违规"
+cult-history-total-truncated: "%prefix% &7仅统计了 &f%all_sessions%&7 次会话中最新的 &f%sessions%&7 次。"
+cult-history-total-versions: "%prefix% &b版本: &f%versions%"
+cult-history-total-brands: "%prefix% &b品牌: &f%brands%"
+cult-history-total-check: "%prefix% &7- &f%check_name%&7 x&c%count%"
 
 # A staff member asks for network-wide alerts while network.type in config.yml is unset.
 network-disabled-alerts: "%prefix% &cNetwork-wide alerts are not enabled on this server. Ask a server administrator to set network.type in the CultAC configuration."

@@ -9,6 +9,7 @@ import ac.cult.cultac.command.BuildableCommand;
 import ac.cult.cultac.command.CloudCommandService;
 import ac.cult.cultac.command.NetworkPlayerArguments;
 import ac.cult.cultac.command.render.HistoryComponentRenderer;
+import ac.cult.cultac.command.render.HistoryTotal;
 import ac.cult.cultac.manager.datastore.DataStoreLifecycle;
 import ac.cult.cultac.network.NetworkPlayer;
 import ac.cult.cultac.network.NetworkRouting;
@@ -24,6 +25,8 @@ import ac.grim.grimac.api.storage.check.CheckCatalogRepairResult;
 import ac.grim.grimac.api.storage.check.CheckCatalogRow;
 import ac.grim.grimac.api.storage.config.DataStoreConfig;
 import ac.grim.grimac.api.storage.config.HistoryConfig;
+import ac.grim.grimac.api.storage.history.CheckBucket;
+import ac.grim.grimac.api.storage.history.CheckCount;
 import ac.grim.grimac.api.storage.history.HistoryService;
 import ac.grim.grimac.api.storage.history.SessionDetail;
 import ac.grim.grimac.api.storage.history.SessionSummary;
@@ -69,6 +72,7 @@ import org.jetbrains.annotations.Nullable;
  * <pre>
  *   /cult history &lt;target&gt;                                 → list, page 1
  *   /cult history &lt;target&gt; page &lt;P&gt;                          → list, page P
+ *   /cult history &lt;target&gt; total                            → every session added up
  *   /cult history &lt;target&gt; session                          → help menu
  *   /cult history &lt;target&gt; session &lt;N|latest&gt; [-d] [-v]     → detail
  *   /cult history &lt;target&gt; session &lt;N|latest&gt; page &lt;P&gt; [-d] [-v]
@@ -83,6 +87,7 @@ public class CultHistory implements BuildableCommand {
 
     private static final AtomicBoolean REPAIR_RUNNING = new AtomicBoolean();
 
+    private static final int TOTAL_PAGE_SIZE = 50;
     private static final int MAX_SUGGESTIONS = 30;
     private static final int MAX_PLAYER_SUGGESTIONS = 25;
     private static final String LATEST_ALIAS = "latest";
@@ -154,6 +159,7 @@ public class CultHistory implements BuildableCommand {
                                 .literal("page")
                                 .required("page_number", IntegerParser.integerParser(1), listPageNumberSuggestions))
                 .handler(this::handleList));
+        commandManager.command(base.get().literal("total").handler(this::handleTotal));
         // Help branch on bare 'session' — Cloud would otherwise reject with
         // a parse error that reads like a syntax mistake, not a hint.
         commandManager.command(base.get().literal("session").handler(ctx -> handleSessionHelp(ctx, withPlayerLiteral)));
@@ -219,6 +225,50 @@ public class CultHistory implements BuildableCommand {
                 (uuid, displayName, lifecycle, history) ->
                         renderList(sender, lifecycle, history, uuid, displayName, page, filter),
                 (source, uuid, displayName) -> renderCloudList(sender, source, uuid, displayName, page, filter));
+    }
+
+    private void handleTotal(CommandContext<Sender> context) {
+        Sender sender = context.sender();
+        runWithPrelude(
+                sender,
+                context.get("target"),
+                (uuid, displayName, lifecycle, history) -> HistoryComponentRenderer.renderTotal(
+                        sender,
+                        displayName,
+                        total(history, uuid),
+                        history.countSessions(uuid).toCompletableFuture().get(5, TimeUnit.SECONDS),
+                        HistoryComponentRenderer.Origin.LOCAL),
+                (source, uuid, displayName) -> CloudHistory.total(source, uuid)
+                        .thenApply(shown -> HistoryComponentRenderer.renderTotal(
+                                sender, displayName, shown.total(), shown.allSessions(), CloudHistory.ORIGIN)));
+    }
+
+    /**
+     * {@code uuid}'s newest {@link HistoryTotal#MAX_SESSIONS} sessions added up; blocks. A session that cannot be read
+     * fails the whole total, which would otherwise be silently too low.
+     */
+    static HistoryTotal total(HistoryService history, UUID uuid) throws Exception {
+        HistoryTotal total = new HistoryTotal();
+        Cursor cursor = null;
+        do {
+            Page<SessionSummary> page = history.listSessions(uuid, cursor, TOTAL_PAGE_SIZE)
+                    .toCompletableFuture()
+                    .get(10, TimeUnit.SECONDS);
+            for (SessionSummary session : page.items()) {
+                if (total.sessions() >= HistoryTotal.MAX_SESSIONS) return total;
+                total.addSession(session.clientVersion(), session.clientBrand(), session.violationCount());
+                if (session.violationCount() == 0) continue;
+                SessionDetail detail = history.getSessionDetail(uuid, session.sessionId())
+                        .toCompletableFuture()
+                        .get(10, TimeUnit.SECONDS);
+                if (detail == null) continue;
+                for (CheckBucket bucket : detail.buckets()) {
+                    for (CheckCount check : bucket.checks()) total.addCheck(check.displayName(), check.count());
+                }
+            }
+            cursor = page.nextCursor();
+        } while (cursor != null);
+        return total;
     }
 
     private void handleDetail(CommandContext<Sender> context) {

@@ -137,6 +137,69 @@ public final class HistoryComponentRenderer {
         return out;
     }
 
+    /** Every session added up; {@code allSessions} is how many the player has, counted in {@code total} or not. */
+    public static @NotNull List<Component> renderTotal(
+            @NotNull Sender sender,
+            @NotNull String playerDisplayName,
+            @NotNull HistoryTotal total,
+            long allSessions,
+            @NotNull Origin origin) {
+        ConfigManager cfg = CultAPI.INSTANCE.getConfigManager().getConfig();
+        Map<String, TemplateValue> vars = Map.of(
+                "player", TemplateValue.raw(mmSafe(playerDisplayName)),
+                "sessions", TemplateValue.raw(Integer.toString(total.sessions())),
+                "all_sessions", TemplateValue.raw(Long.toString(allSessions)),
+                "violations", TemplateValue.raw(Long.toString(total.violations())),
+                "versions", TemplateValue.raw(String.join(", ", total.versions())),
+                "brands", recordText(origin, String.join(", ", total.brands()), HistoryComponentRenderer::mmSafe));
+        if (total.sessions() == 0) {
+            return List.of(parse(
+                            sender,
+                            cfg,
+                            "cult-history-no-sessions",
+                            "%prefix% &7No session history for &f%player%&7.",
+                            vars)
+                    .component());
+        }
+        List<Component> out = new ArrayList<>();
+        out.add(parse(
+                        sender,
+                        cfg,
+                        "cult-history-total-header",
+                        "%prefix% &bTotal for &f%player%&b: &c%violations%&b violations in &f%sessions%&b sessions",
+                        vars)
+                .component());
+        if (total.sessions() < allSessions) {
+            out.add(parse(
+                            sender,
+                            cfg,
+                            "cult-history-total-truncated",
+                            "%prefix% &7Counting only the newest &f%sessions%&7 of &f%all_sessions%&7 sessions.",
+                            vars)
+                    .component());
+        }
+        out.add(parse(sender, cfg, "cult-history-total-versions", "%prefix% &bVersions: &f%versions%", vars)
+                .component());
+        out.add(parse(sender, cfg, "cult-history-total-brands", "%prefix% &bBrands: &f%brands%", vars)
+                .component());
+        if (total.checks().isEmpty()) {
+            out.add(parse(sender, cfg, "cult-history-detail-empty", "%prefix% &7- (none)", Map.of())
+                    .component());
+        }
+        for (Map.Entry<String, Long> check : total.checks()) {
+            out.add(parse(
+                            sender,
+                            cfg,
+                            "cult-history-total-check",
+                            "%prefix% &7- &f%check_name%&7 x&c%count%",
+                            Map.of(
+                                    "check_name", recordText(origin, check.getKey(), HistoryComponentRenderer::mmSafe),
+                                    "count", TemplateValue.raw(Long.toString(check.getValue()))))
+                    .component());
+        }
+        return out;
+    }
+
     private static Component renderSummaryLine(
             Sender sender,
             ConfigManager cfg,

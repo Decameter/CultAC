@@ -78,6 +78,7 @@ help:
     - "/%command% log [0-255] &f- &7Lädt ein Debug-Log für Vorhersagefehler hoch"
     - "/%command% history <player> &f- &7Sitzungsliste (neueste zuerst)"
     - "/%command% history <player> page <N> &f- &7Springt zu Seite N der Sitzungsliste"
+    - "/%command% history <player> total &f- &7Alle Sitzungen zusammengezählt: Verstöße pro Check, Versionen und Brands"
     - "/%command% history <player> session <N|latest> [-d] [-v] &f- &7Sitzungsdetails (neueste Verstöße zuerst)"
     - "/%command% history <player> session <N|latest> page <N> [-d] [-v] &f- &7Sitzungsdetails, Verstoß-Seite N"
     - "/%command% cloud &f- &7Status des Cloud-Uploads: Sockets, zurückgehaltene Frames und Zähler"
@@ -141,6 +142,13 @@ cult-history-detail-entry-hover: "&b%check%%description%<newline>&8@ %offset% �
 cult-history-detail-entry-hover-verbose: "<newline>&7%verbose%"
 # Inneres Format für jeden Check in einer Gruppen-%checks_list% — gültige Platzhalter: %check_name% %count%
 cult-history-check-count: "&f%check_name%&7 x&c%count%"
+
+# /cult history <player> total: %player% %violations% %sessions% %all_sessions% %versions% %brands%; a check: %check_name% %count%
+cult-history-total-header: "%prefix% &bGesamt für &f%player%&b: &c%violations%&b Verstöße in &f%sessions%&b Sitzungen"
+cult-history-total-truncated: "%prefix% &7Nur die neuesten &f%sessions%&7 von &f%all_sessions%&7 Sitzungen werden gezählt."
+cult-history-total-versions: "%prefix% &bVersionen: &f%versions%"
+cult-history-total-brands: "%prefix% &bBrands: &f%brands%"
+cult-history-total-check: "%prefix% &7- &f%check_name%&7 x&c%count%"
 
 # A staff member asks for network-wide alerts while network.type in config.yml is unset.
 network-disabled-alerts: "%prefix% &cNetwork-wide alerts are not enabled on this server. Ask a server administrator to set network.type in the CultAC configuration."
